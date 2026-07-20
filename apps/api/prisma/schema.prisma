@@ -1,0 +1,492 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Bakery {
+  id              String          @id @default(cuid())
+  name            String
+  variant         String
+  premixCount     Int             @default(0)
+  premixUpdatedAt DateTime?
+  premixUpdatedBy String?
+  labourRatePerHour Float         @default(15.65)
+  // QuickBooks Online OAuth connection (per-bakery).
+  qbAccessToken     String?
+  qbRefreshToken    String?
+  qbRealmId         String?
+  qbTokenExpiresAt  DateTime?
+  qbConnectedAt     DateTime?
+  qbIsConnected     Boolean       @default(false)
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  users           User[]
+  orders          Order[]
+  clients         Client[]
+  products        Product[]
+  ingredients     Ingredient[]
+  operatingCosts  OperatingCost[]
+  mixIngredients   MixIngredient[]
+  productionWeeks  ProductionWeek[]
+  productionRuns   ProductionRun[]
+  premixLogs       PremixLog[]
+  shiftTemplates   ShiftTemplate[]
+  schedules        Schedule[]
+  clockEvents      ClockEvent[]
+  sops             SOP[]
+  weekReports      WeekReport[]
+  recurringCosts   RecurringCost[]
+  whatsappMessages WhatsAppMessage[]
+  pushSubscriptions PushSubscription[]
+  notifications     Notification[]
+  qbLogs           QuickBooksLog[]
+  payrollExports   PayrollExport[]
+  staffUnavailabilities StaffUnavailability[]
+  shiftNotificationJobs ShiftNotificationJob[]
+}
+
+model User {
+  id                  String    @id @default(cuid())
+  email               String    @unique
+  name                String
+  preferredName       String?
+  whatsappNumber      String?
+  role                String    @default("STAFF")
+  password            String
+  passwordResetToken  String?
+  passwordResetExpiry DateTime?
+  portalVariant       String    @default("wholesale")
+  isActive            Boolean   @default(true)
+  bakeryId            String
+  bakery              Bakery    @relation(fields: [bakeryId], references: [id])
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+}
+
+model Client {
+  id             String   @id @default(cuid())
+  bakeryId       String
+  bakery         Bakery   @relation(fields: [bakeryId], references: [id])
+  name           String
+  channel        String
+  orderFrequency String   @default("weekly")
+  phone          String?
+  email          String?
+  whatsappNumber String?
+  notes          String?
+  address        String?
+  city           String?
+  deliveryNotes  String?
+  // QuickBooks customer link (created on first invoice).
+  qbCustomerId       String?
+  qbCustomerSyncedAt DateTime?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  orders         Order[]
+  whatsappMessages WhatsAppMessage[]
+}
+
+model Product {
+  id          String         @id @default(cuid())
+  bakeryId    String
+  bakery      Bakery         @relation(fields: [bakeryId], references: [id])
+  name         String
+  description  String?
+  loavesPerMix Float          @default(24)
+  bagType      String         @default("regular")
+  isActive     Boolean        @default(true)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  prices       ProductPrice[]
+  orderItems   OrderItem[]
+}
+
+model ProductPrice {
+  id        String   @id @default(cuid())
+  productId String
+  product   Product  @relation(fields: [productId], references: [id])
+  variant   String
+  unitPrice Float
+  currency  String   @default("CAD")
+  updatedAt DateTime @updatedAt
+}
+
+model Order {
+  id              String      @id @default(cuid())
+  bakeryId        String
+  bakery          Bakery      @relation(fields: [bakeryId], references: [id])
+  variant         String
+  status          String      @default("PENDING")
+  channel         String      @default("manual")
+  clientId        String?
+  client          Client?     @relation(fields: [clientId], references: [id])
+  customerName    String
+  customerContact String
+  notes           String?
+  messageBody     String?
+  totalAmount     Float
+  currency        String      @default("GBP")
+  // QuickBooks invoice link + payment status (unpaid | paid | partial).
+  qbInvoiceId       String?
+  qbInvoiceNumber   String?
+  qbInvoiceSyncedAt DateTime?
+  qbPaymentStatus   String?
+  qbPaymentSyncedAt DateTime?
+  items           OrderItem[]
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  deletedAt       DateTime?
+}
+
+model OrderItem {
+  id         String  @id @default(cuid())
+  orderId    String
+  order      Order   @relation(fields: [orderId], references: [id])
+  productId  String
+  product    Product @relation(fields: [productId], references: [id])
+  name       String
+  quantity   Int
+  unitPrice  Float
+  totalPrice Float
+}
+
+model Ingredient {
+  id                String   @id @default(cuid())
+  bakeryId          String
+  bakery            Bakery   @relation(fields: [bakeryId], references: [id])
+  name              String
+  category          String   @default("ingredient")
+  unit              String
+  packSize          Float    @default(1)
+  packUnit          String   @default("unit")
+  unitCost          Float?   // cost per base unit (kg or count) in CAD
+  currentStock      Float    @default(0)
+  lowStockThreshold Float
+  trackStock        Boolean  @default(true)
+  notes             String?
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  mixIngredients    MixIngredient[]
+}
+
+model OperatingCost {
+  id          String   @id @default(cuid())
+  bakeryId    String
+  bakery      Bakery   @relation(fields: [bakeryId], references: [id])
+  category    String
+  description String
+  amount      Float
+  currency    String   @default("CAD")
+  weekOf      DateTime
+  isRecurring     Boolean @default(false)
+  recurringCostId String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // One auto-populated recurring line per (bakery, template, week) — makes
+  // duplicate inserts impossible at the DB level regardless of concurrency
+  // (Postgres treats NULL recurringCostId as distinct, so manually-entered
+  // and labour lines are unaffected). See recurring.service.autopopulateWeek.
+  @@unique([bakeryId, recurringCostId, weekOf])
+}
+
+model MixIngredient {
+  id             String     @id @default(cuid())
+  bakeryId       String
+  bakery         Bakery     @relation(fields: [bakeryId], references: [id])
+  ingredientId   String
+  ingredient     Ingredient @relation(fields: [ingredientId], references: [id])
+  quantityPerMix Float
+  unit           String
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+}
+
+model ProductionWeek {
+  id                String          @id @default(cuid())
+  bakeryId          String
+  bakery            Bakery          @relation(fields: [bakeryId], references: [id])
+  weekOf            DateTime
+  totalMixesNeeded  Int
+  productionDays    Int
+  status            String          @default("PLANNED")
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  days              ProductionDay[]
+}
+
+model ProductionDay {
+  id                  String          @id @default(cuid())
+  productionWeekId    String
+  productionWeek      ProductionWeek  @relation(fields: [productionWeekId], references: [id])
+  date                DateTime
+  mixesAssigned       Int
+  premixCount         Int?
+  premixRecordedById  String?
+  premixRecordedAt    DateTime?
+  status              String          @default("PENDING")
+  completedAt         DateTime?
+  runs                ProductionRun[]
+}
+
+model ProductionRun {
+  id               String        @id @default(cuid())
+  productionDayId  String
+  productionDay    ProductionDay @relation(fields: [productionDayId], references: [id])
+  bakeryId         String
+  bakery           Bakery        @relation(fields: [bakeryId], references: [id])
+  confirmedById    String
+  startedAt        DateTime      @default(now())
+  completedAt      DateTime?
+  mixesCompleted   Int           @default(0)
+  notes            String?
+  status           String        @default("IN_PROGRESS")
+}
+
+model PremixLog {
+  id        String   @id @default(cuid())
+  bakeryId  String
+  bakery    Bakery   @relation(fields: [bakeryId], references: [id])
+  action    String
+  count     Int
+  previous  Int
+  newTotal  Int
+  notes     String?
+  createdBy String
+  createdAt DateTime @default(now())
+}
+
+model ShiftTemplate {
+  id          String   @id @default(cuid())
+  bakeryId    String
+  bakery      Bakery   @relation(fields: [bakeryId], references: [id])
+  name        String
+  startTime   String
+  endTime     String
+  crossesMidnight Boolean @default(false)
+  durationHours Float
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  assignments StaffAssignment[]
+}
+
+model Schedule {
+  id          String   @id @default(cuid())
+  bakeryId    String
+  bakery      Bakery   @relation(fields: [bakeryId], references: [id])
+  weekOf      DateTime
+  periodType  String   @default("weekly")
+  status      String   @default("DRAFT")
+  createdById String
+  // Extra production dates the user added to this schedule beyond the ones
+  // derived from the ProductionWeek (or the default Wed/Thu). Merged into the
+  // grid's productionDates. See staff.service addScheduleDay.
+  additionalDates DateTime[] @default([])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  availabilityRequests AvailabilityRequest[]
+  assignments StaffAssignment[]
+}
+
+model AvailabilityRequest {
+  id           String   @id @default(cuid())
+  scheduleId   String
+  schedule     Schedule @relation(fields: [scheduleId], references: [id])
+  userId       String
+  bakeryId     String
+  productionDate DateTime
+  sentAt       DateTime @default(now())
+  respondedAt  DateTime?
+  status       String   @default("PENDING")
+  response     String?
+  channel      String   @default("whatsapp")
+  notes        String?
+}
+
+model StaffAssignment {
+  id               String        @id @default(cuid())
+  scheduleId       String
+  schedule         Schedule      @relation(fields: [scheduleId], references: [id])
+  userId           String
+  bakeryId         String
+  shiftTemplateId  String
+  shiftTemplate    ShiftTemplate @relation(fields: [shiftTemplateId], references: [id])
+  productionDate   DateTime
+  shiftDate        DateTime
+  shiftEndDate     DateTime
+  status           String        @default("ASSIGNED")
+  confirmedAt      DateTime?
+  createdAt        DateTime      @default(now())
+}
+
+model ClockEvent {
+  id          String   @id @default(cuid())
+  userId      String
+  bakeryId    String
+  bakery      Bakery   @relation(fields: [bakeryId], references: [id])
+  type        String
+  clockedAt   DateTime @default(now())
+  latitude    Float?
+  longitude   Float?
+  distanceFromBakery Float?
+  isWithinRange Boolean?
+  assignmentId String?
+  notes       String?
+}
+
+model SOP {
+  id          String   @id @default(cuid())
+  bakeryId    String
+  bakery      Bakery   @relation(fields: [bakeryId], references: [id])
+  title       String
+  category    String
+  content     String
+  order       Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+model WeekReport {
+  id            String   @id @default(cuid())
+  bakeryId      String
+  bakery        Bakery   @relation(fields: [bakeryId], references: [id])
+  weekOf        DateTime
+  revenue       Float
+  loavesBaked   Int
+  grossMargin   Float
+  aiAnalysis    String
+  reportData    Json
+  generatedAt   DateTime @default(now())
+  regeneratedAt DateTime?
+
+  @@unique([bakeryId, weekOf])
+}
+
+model RecurringCost {
+  id            String   @id @default(cuid())
+  bakeryId      String
+  bakery        Bakery   @relation(fields: [bakeryId], references: [id])
+  category      String
+  description   String
+  defaultAmount Float
+  currency      String   @default("CAD")
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // One recurring cost per description per bakery — prevents duplicate
+  // templates (which would then double-populate a week's operating costs).
+  @@unique([bakeryId, description])
+}
+
+model WhatsAppMessage {
+  id              String   @id @default(cuid())
+  bakeryId        String
+  bakery          Bakery   @relation(fields: [bakeryId], references: [id])
+  externalId      String?
+  from            String
+  body            String
+  timestamp       DateTime
+  direction       String   @default("inbound")
+  status          String   @default("RECEIVED")
+  parsedOrderId   String?
+  requiresReview  Boolean  @default(false)
+  parseAttempted  Boolean  @default(false)
+  parseError      String?
+  clientId        String?
+  client          Client?  @relation(fields: [clientId], references: [id])
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model PushSubscription {
+  id           String   @id @default(cuid())
+  userId       String
+  bakeryId     String
+  bakery       Bakery   @relation(fields: [bakeryId], references: [id])
+  endpoint     String   @unique
+  p256dh       String
+  auth         String
+  userAgent    String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  bakeryId  String
+  bakery    Bakery   @relation(fields: [bakeryId], references: [id])
+  userId    String?
+  type      String
+  title     String
+  body      String
+  data      Json?
+  sentAt    DateTime @default(now())
+  channel   String
+  status    String   @default("SENT")
+}
+
+model QuickBooksLog {
+  id          String   @id @default(cuid())
+  bakeryId    String
+  bakery      Bakery   @relation(fields: [bakeryId], references: [id])
+  action      String
+  entityType  String
+  entityId    String?
+  status      String
+  request     Json?
+  response    Json?
+  error       String?
+  createdAt   DateTime @default(now())
+}
+
+model PayrollExport {
+  id            String   @id @default(cuid())
+  bakeryId      String
+  bakery        Bakery   @relation(fields: [bakeryId], references: [id])
+  periodStart   DateTime
+  periodEnd     DateTime
+  exportedAt    DateTime @default(now())
+  exportedById  String
+  totalHours    Float
+  totalCost     Float
+  staffCount    Int
+  fileContent   String
+  status        String   @default("exported")
+}
+
+model StaffUnavailability {
+  id          String   @id @default(cuid())
+  userId      String
+  bakeryId    String
+  bakery      Bakery   @relation(fields: [bakeryId], references: [id])
+  weekOf      DateTime
+  reason      String?
+  source      String   @default("manual")
+  createdAt   DateTime @default(now())
+
+  @@unique([userId, weekOf])
+}
+
+model ShiftNotificationJob {
+  id             String   @id @default(cuid())
+  assignmentId   String
+  bakeryId       String
+  bakery         Bakery   @relation(fields: [bakeryId], references: [id])
+  userId         String
+  type           String
+  scheduledFor   DateTime
+  bullJobId      String?
+  status         String   @default("scheduled")
+  sentAt         DateTime?
+  createdAt      DateTime @default(now())
+}

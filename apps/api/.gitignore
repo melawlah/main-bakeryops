@@ -1,0 +1,14 @@
+# Environment variables — never commit real secrets
+.env
+.env.local
+.env.*.local
+
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+*.tsbuildinfo
+
+/src/generated/prisma

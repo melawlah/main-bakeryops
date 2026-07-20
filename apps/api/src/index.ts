@@ -1,0 +1,222 @@
+import 'dotenv/config'
+import express, { type NextFunction, type Request, type Response } from 'express'
+import helmet from 'helmet'
+import cors from 'cors'
+import rateLimit from 'express-rate-limit'
+import { ordersRouter } from './modules/orders/index.js'
+import { clientsRouter } from './modules/clients/index.js'
+import { productsRouter } from './modules/products/index.js'
+import { authRouter, requireAuth, requireOwner, requireRole } from './modules/auth/index.js'
+import { dashboardRouter } from './modules/dashboard/index.js'
+import { inventoryRouter } from './modules/inventory/index.js'
+import { costsRouter, reportingRouter } from './modules/reporting/index.js'
+import { productionRouter } from './modules/production/index.js'
+import { bakeryRouter } from './modules/bakery/index.js'
+import { staffRouter, sopRouter } from './modules/staff/index.js'
+import { whatsappRouter, whatsappWebhookRouter } from './modules/whatsapp/index.js'
+import { notificationsRouter, notificationsPublicRouter } from './modules/notifications/index.js'
+import { quickbooksRouter, quickbooksPublicRouter } from './modules/quickbooks/index.js'
+// Importing the worker registers + starts the BullMQ shift-notification worker.
+import { shiftNotificationWorker } from './workers/shiftNotifications.worker.js'
+
+// --- Environment ---
+// TODO: Replace this manual check with a validated env schema (e.g. zod)
+// once more env vars are introduced, so the process fails fast with a clear
+// message on any missing/malformed value instead of at first use.
+function requireEnv(name: string): string {
+  const value = process.env[name]
+  if (!value) {
+    throw new Error(`${name} is not set. Copy .env.example to .env and set it to a real value.`)
+  }
+  return value
+}
+
+const PORT = Number(process.env.PORT) || 4000
+const WEB_APP_ORIGIN = requireEnv('WEB_APP_ORIGIN')
+// Read (and fail fast on) here even though only auth.service.ts/auth.routes.ts
+// use these directly — better to crash at startup than on the first login
+// or password-reset request.
+requireEnv('JWT_SECRET')
+requireEnv('RESEND_API_KEY')
+
+const RATE_LIMIT_WINDOW_MS = Number(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000
+const RATE_LIMIT_MAX_REQUESTS = Number(process.env.RATE_LIMIT_MAX_REQUESTS) || 100
+
+const app = express()
+
+// --- Security middleware ---
+// Sets a broad set of protective HTTP headers (CSP, HSTS, X-Frame-Options, etc).
+app.use(helmet())
+
+// Restrictive CORS: only an allow-listed origin may call this API. Never
+// set origin: '*' — credentials and cookies must not be exposed
+// cross-origin to arbitrary callers.
+//
+// Vite picks the first free port starting at 5173, so a stale process
+// holding an earlier port silently bumps the dev server to 5174, 5175,
+// etc — a single hardcoded WEB_APP_ORIGIN breaks CORS every time that
+// happens (this has actually happened in this project's own dev history).
+// The fixed localhost ports below are dev-only conveniences; WEB_APP_ORIGIN
+// is the one real entry for production and is still fail-fast-required
+// above so it can never be silently unset.
+const allowedOrigins = [
+  WEB_APP_ORIGIN,
+  'http://localhost:5173',
+  'http://localhost:5174',
+  'http://localhost:5175',
+].filter(Boolean)
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true)
+      } else {
+        callback(new Error('Not allowed by CORS'))
+      }
+    },
+    credentials: true,
+  }),
+)
+
+// Basic rate limiter applied to every route to protect against abuse.
+// TODO: Tune per-route limits once auth exists — e.g. a stricter limiter on
+// login/password-reset endpoints than on general read endpoints.
+const globalRateLimiter = rateLimit({
+  windowMs: RATE_LIMIT_WINDOW_MS,
+  limit: RATE_LIMIT_MAX_REQUESTS,
+  standardHeaders: true,
+  legacyHeaders: false,
+})
+app.use(globalRateLimiter)
+
+app.use(express.json())
+
+// --- Routes ---
+// Unprotected itself — GET /me is the only route inside that needs a
+// session, and it applies requireAuth directly (see auth.routes.ts) since
+// login/forgot-password/reset-password must stay reachable without one.
+app.use('/api/auth', authRouter)
+
+// requireAuth here covers every method/path under each prefix. A few
+// specific routes need more than "authenticated" — requireOwner is
+// applied per-route inside clients.routes.ts/products.routes.ts (DELETE
+// on both, PATCH .../prices on products) since app-level middleware can't
+// target a single route within a mounted router.
+// TODO: replace SEEDED_BAKERY_ID (orders/clients/products routes) with
+// req.user.bakeryId now that req.user is real — see each module's TODO.
+app.use('/api/orders', requireAuth, ordersRouter)
+app.use('/api/clients', requireAuth, clientsRouter)
+app.use('/api/products', requireAuth, productsRouter)
+
+// dashboardRouter applies requireAuth per-route internally (see
+// dashboard.routes.ts) rather than at the mount point — it's also the
+// first module scoped by req.user.bakeryId directly rather than the
+// SEEDED_BAKERY_ID placeholder above, since it didn't exist before real
+// auth did.
+app.use('/api/dashboard', dashboardRouter)
+
+// requireAuth applied here at the mount point (like orders/clients/products
+// above) — requireOwner for DELETE and PATCH .../threshold is applied
+// per-route inside inventory.routes.ts, same reasoning as clients/products.
+app.use('/api/inventory', requireAuth, inventoryRouter)
+
+// Every route in costsRouter needs owner-level access (unlike inventory's
+// mixed per-route pattern) — "only owners manage costs" per the brief — so
+// requireOwner is applied here at the mount point rather than per-route.
+// OWNER/ADMIN so admins can edit the weekly P&L operating costs; the
+// /recurring and /populate routes inside carry an extra per-route
+// requireOwner (recurring cost management is owner-only per the brief).
+app.use('/api/costs', requireAuth, requireRole('OWNER', 'ADMIN'), costsRouter)
+
+// requireAuth at the mount point covers every production route. Only the
+// run-completion route needs more (Owner/Admin, since it deducts stock) —
+// applied per-route inside production.routes.ts via requireRole, same
+// pattern as inventory's per-route requireOwner.
+app.use('/api/production', requireAuth, productionRouter)
+
+// requireAuth at the mount point; the profile routes are readable/editable
+// by any authenticated user in the bakery (Settings itself is owner-gated
+// in the UI). Same pattern as inventory/production.
+app.use('/api/bakery', requireAuth, bakeryRouter)
+
+// requireAuth at the mount point; schedule/shift/SOP *mutations* are
+// additionally gated with requireRole('OWNER','ADMIN') (SOP delete is
+// owner-only) per-route inside the routers. Clock in/out and availability
+// responses are open to any authenticated staff member.
+app.use('/api/staff', requireAuth, staffRouter)
+app.use('/api/sops', requireAuth, sopRouter)
+
+// Weekly reporting is owner/admin-only across every route (revenue, AI
+// analysis, emailing owners) — gated at the mount point.
+app.use('/api/reporting', requireAuth, requireRole('OWNER', 'ADMIN'), reportingRouter)
+
+// WhatsApp webhook — Meta calls these directly with no auth header, so it
+// mounts WITHOUT requireAuth (verification + signature handling live inside).
+// It's a public-facing endpoint; keep it before the authenticated API routes.
+app.use('/webhooks/whatsapp', whatsappWebhookRouter)
+
+// WhatsApp API surface (message review, send) — authenticated; /send is
+// additionally owner-gated per-route inside the router.
+app.use('/api/whatsapp', requireAuth, whatsappRouter)
+
+// Notifications: the vapid-key route is public (browsers fetch it before
+// subscribing); subscription management applies requireAuth per-route.
+app.use('/api/notifications', notificationsPublicRouter)
+app.use('/api/notifications', notificationsRouter)
+
+// QuickBooks: /callback is public (Intuit redirects here after OAuth with no
+// auth header — the signed `state` carries the bakeryId); every other route
+// is authenticated (owner-gated per-route inside the router).
+app.use('/api/quickbooks', quickbooksPublicRouter)
+app.use('/api/quickbooks', quickbooksRouter)
+
+// TODO: Mount the remaining module routers here as each domain is (re)built
+// on top of Prisma. WhatsApp and QuickBooks modules were removed during
+// the 2026-07-15 rebuild's cleanup pass and will be re-added for real —
+// see CLAUDE.md.
+//   app.use('/api/whatsapp', requireAuth, whatsappRouter)
+//   app.use('/webhooks/whatsapp', whatsappWebhookRouter)
+//   app.use('/integrations/quickbooks', requireAuth, quickbooksRouter)
+//   app.use('/api/production', requireAuth, productionRouter)
+//   app.use('/api/invoicing', requireAuth, invoicingRouter)
+//   app.use('/api/notifications', requireAuth, notificationsRouter)
+//   app.use('/api/staff-scheduling', requireAuth, staffSchedulingRouter)
+
+app.get('/health', (_req: Request, res: Response) => {
+  res.status(200).json({ status: 'ok' })
+})
+
+// --- 404 handler ---
+app.use((_req: Request, res: Response) => {
+  res.status(404).json({ error: 'Not found' })
+})
+
+// --- Central error handler ---
+// Every route/module handler must still wrap its own async logic in
+// try/catch and call next(err) on failure — this only guarantees a
+// consistent, non-leaky response shape once an error reaches here.
+// TODO: Replace with structured logging (and error reporting, e.g. Sentry)
+// once observability is set up. Never send err.stack or raw error messages
+// to the client in production — they can leak internals.
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  console.error(err)
+  res.status(500).json({ error: 'Internal server error' })
+})
+
+app.listen(PORT, () => {
+  console.log(`Bakery Ops API listening on port ${PORT}`)
+  console.log('Shift notification worker running')
+})
+
+// Graceful shutdown — drain the BullMQ worker so in-flight jobs finish.
+async function shutdown() {
+  try {
+    await shiftNotificationWorker.close()
+  } catch (err) {
+    console.error('[shutdown] worker close failed', err)
+  }
+  process.exit(0)
+}
+process.on('SIGTERM', shutdown)
+process.on('SIGINT', shutdown)

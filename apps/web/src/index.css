@@ -1,0 +1,37 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500&family=DM+Serif+Display&display=swap');
+
+@import "tailwindcss";
+
+@theme {
+  /* Raw palette */
+  --color-flour-white:  #FDF7F0;
+  --color-warm-dough:   #F5EBE0;
+  --color-espresso:     #2C1810;
+  --color-brick-oven:   #C8522A;
+  --color-brick-oven-dark: #B8461F;
+  --color-golden-crust: #D4860B;
+
+  /* Semantic aliases */
+  --color-background: var(--color-flour-white);
+  --color-surface:    var(--color-warm-dough);
+  --color-text:       var(--color-espresso);
+  --color-primary:    var(--color-brick-oven);
+  --color-accent:     var(--color-golden-crust);
+
+  /* Typography */
+  --font-sans:    'DM Sans', sans-serif;
+  --font-display: 'DM Serif Display', serif;
+}
+
+body {
+  background-color: var(--color-background);
+  color: var(--color-text);
+}
+
+/* Safe area insets — iPhone notch + home indicator (used via env() in layout). */
+:root {
+  --safe-area-inset-top: env(safe-area-inset-top);
+  --safe-area-inset-bottom: env(safe-area-inset-bottom);
+  --safe-area-inset-left: env(safe-area-inset-left);
+  --safe-area-inset-right: env(safe-area-inset-right);
+}

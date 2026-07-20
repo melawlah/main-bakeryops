@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE "Ingredient" ADD COLUMN     "packSize" DOUBLE PRECISION NOT NULL DEFAULT 1,
+ADD COLUMN     "packUnit" TEXT NOT NULL DEFAULT 'unit';

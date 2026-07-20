@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "Bakery" ADD COLUMN     "labourRatePerHour" DOUBLE PRECISION NOT NULL DEFAULT 15.65;
