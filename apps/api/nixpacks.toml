@@ -1,0 +1,29 @@
+# Nixpacks build for the BakeryOps API.
+#
+# Deploy model: set the Railway service's **Root Directory to `apps/api`**.
+# Nixpacks then runs each phase from `apps/api`, so the install step steps up
+# to the monorepo root (`cd ../..`) and runs a full `npm install`. That links
+# the `@bakeryops/shared` workspace into the root `node_modules` — the API
+# imports it for TYPES ONLY (all such imports are erased at compile time, so
+# `dist/` has no runtime dependency on it), but `tsc` still needs it resolvable
+# during the build. All other phases run in `apps/api`.
+#
+# Redis (BullMQ) and Postgres are provided as Railway plugins; their
+# connection strings arrive as REDIS_URL / DATABASE_URL env vars (see
+# ENVIRONMENT.md). openssl is included for Prisma's query engine.
+
+[phases.setup]
+nixPkgs = ["nodejs_20", "openssl"]
+
+[phases.install]
+# Install the whole workspace from the repo root so @bakeryops/shared links.
+cmds = ["cd ../.. && npm install"]
+
+[phases.build]
+# db:generate → prisma client; build → tsc emits dist/ (shared imports erased).
+cmds = ["npm run db:generate", "npm run build"]
+
+[start]
+# Apply pending migrations, then start the compiled server. Mirrors
+# railway.json's deploy.startCommand (that one wins if both are set).
+cmd = "npm run db:migrate && npm run start"

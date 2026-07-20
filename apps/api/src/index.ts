@@ -20,24 +20,32 @@ import { quickbooksRouter, quickbooksPublicRouter } from './modules/quickbooks/i
 import { shiftNotificationWorker } from './workers/shiftNotifications.worker.js'
 
 // --- Environment ---
-// TODO: Replace this manual check with a validated env schema (e.g. zod)
-// once more env vars are introduced, so the process fails fast with a clear
-// message on any missing/malformed value instead of at first use.
-function requireEnv(name: string): string {
-  const value = process.env[name]
-  if (!value) {
-    throw new Error(`${name} is not set. Copy .env.example to .env and set it to a real value.`)
-  }
-  return value
+// Fail fast at boot if any critical env var is missing, with one clear message
+// listing all of them at once (better than crashing one-at-a-time at first
+// use). In production a missing DATABASE_URL / JWT_SECRET / REDIS_URL would
+// otherwise blow up deep inside Prisma, JWT signing, or the BullMQ worker —
+// catch it here instead. WEB_APP_ORIGIN is required too (CORS reads it below).
+// TODO: Replace with a validated env schema (e.g. zod) as more vars appear.
+const REQUIRED_ENV_VARS = ['DATABASE_URL', 'JWT_SECRET', 'REDIS_URL', 'WEB_APP_ORIGIN'] as const
+const missingEnv = REQUIRED_ENV_VARS.filter((name) => !process.env[name])
+if (missingEnv.length > 0) {
+  console.error(
+    `[startup] Missing required environment variable(s): ${missingEnv.join(', ')}. ` +
+      `Set them in the deployment environment (see ENVIRONMENT.md), or copy ` +
+      `apps/api/.env.example to .env for local development.`,
+  )
+  process.exit(1)
 }
 
+const NODE_ENV = process.env.NODE_ENV ?? 'development'
+const IS_PRODUCTION = NODE_ENV === 'production'
 const PORT = Number(process.env.PORT) || 4000
-const WEB_APP_ORIGIN = requireEnv('WEB_APP_ORIGIN')
-// Read (and fail fast on) here even though only auth.service.ts/auth.routes.ts
-// use these directly — better to crash at startup than on the first login
-// or password-reset request.
-requireEnv('JWT_SECRET')
-requireEnv('RESEND_API_KEY')
+const WEB_APP_ORIGIN = process.env.WEB_APP_ORIGIN as string
+
+console.log('[startup] BakeryOps API starting')
+console.log(`[startup] environment: ${NODE_ENV}`)
+console.log(`[startup] port: ${PORT}`)
+console.log(`[startup] web app origin (CORS): ${WEB_APP_ORIGIN}`)
 
 const RATE_LIMIT_WINDOW_MS = Number(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000
 const RATE_LIMIT_MAX_REQUESTS = Number(process.env.RATE_LIMIT_MAX_REQUESTS) || 100
@@ -56,14 +64,15 @@ app.use(helmet())
 // holding an earlier port silently bumps the dev server to 5174, 5175,
 // etc — a single hardcoded WEB_APP_ORIGIN breaks CORS every time that
 // happens (this has actually happened in this project's own dev history).
-// The fixed localhost ports below are dev-only conveniences; WEB_APP_ORIGIN
-// is the one real entry for production and is still fail-fast-required
-// above so it can never be silently unset.
+// The fixed localhost ports are dev-only conveniences and are therefore
+// only allow-listed when NODE_ENV !== 'production'; in production the sole
+// allowed origin is WEB_APP_ORIGIN (fail-fast-required above), so a
+// deployed API never accepts requests from localhost.
 const allowedOrigins = [
   WEB_APP_ORIGIN,
-  'http://localhost:5173',
-  'http://localhost:5174',
-  'http://localhost:5175',
+  ...(IS_PRODUCTION
+    ? []
+    : ['http://localhost:5173', 'http://localhost:5174', 'http://localhost:5175']),
 ].filter(Boolean)
 
 app.use(
@@ -183,8 +192,16 @@ app.use('/api/quickbooks', quickbooksRouter)
 //   app.use('/api/notifications', requireAuth, notificationsRouter)
 //   app.use('/api/staff-scheduling', requireAuth, staffSchedulingRouter)
 
+// Health check — used by Railway (railway.json healthcheckPath) and any
+// external uptime monitor. Kept intentionally dependency-free (no DB/Redis
+// round-trip) so it stays fast and can't be dragged down by a slow backing
+// service; it reports only that the HTTP process is up.
 app.get('/health', (_req: Request, res: Response) => {
-  res.status(200).json({ status: 'ok' })
+  res.status(200).json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+    environment: NODE_ENV,
+  })
 })
 
 // --- 404 handler ---
@@ -205,8 +222,8 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 })
 
 app.listen(PORT, () => {
-  console.log(`Bakery Ops API listening on port ${PORT}`)
-  console.log('Shift notification worker running')
+  console.log(`[startup] BakeryOps API listening on port ${PORT} (${NODE_ENV})`)
+  console.log('[startup] shift-notification worker running')
 })
 
 // Graceful shutdown — drain the BullMQ worker so in-flight jobs finish.

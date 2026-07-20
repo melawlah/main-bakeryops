@@ -8,6 +8,109 @@ every decision made, every `TODO:` left in the code, and what to tackle
 next. It's updated at the end of each work session rather than kept
 per-session, so treat it as the current source of truth, not a changelog.
 
+## 2026-07-20 session (part 20): deployment — Railway (API) + Vercel (web)
+
+Prepared the monorepo to ship: `apps/api` → **Railway** (Node + Postgres +
+Redis), `apps/web` → **Vercel** (target `bakeryops.vercel.app`), GitHub
+`melawlah/main-bakeryops`. No feature work — production hardening + config +
+docs only. The actual deploy is manual (Claude Code can't click through the
+Railway/Vercel dashboards); the full click-path is in the new **DEPLOY.md**.
+
+### The one real blocker, and why it turned out to be a non-issue
+The API runs on `tsx watch` in dev and imports `@bakeryops/shared`, which is
+**consumed as source** (`packages/shared/package.json` `main`/`exports` point
+at `./src/index.ts`, raw TS). The obvious fear: a compiled `node dist/index.js`
+would try to import a `.ts` file at runtime and fail. **It doesn't** — because
+`packages/shared` is **100% types** (no runtime exports) and every one of the
+API's imports from it is type-only (28 `import type`, 0 value imports). `tsc`
+therefore **erases every `@bakeryops/shared` import at emit** — verified:
+`grep -rl "@bakeryops/shared" apps/api/dist/` returns nothing. So the compiled
+API has **no runtime dependency** on the source-only shared package, and
+`node dist/index.js` runs. `tsc` still needs shared resolvable at *build* time
+(for type-checking), which the workspace install provides. No bundler, no
+repointing shared's exports — the existing `tsc` build already works.
+
+### Verified this session
+- **API production build** (`npm run build:api` → `tsc -p tsconfig.build.json`)
+  emits `dist/index.js`; shared fully erased; `scripts/` + `prisma/` kept out of
+  `dist` (src-only build). Running `node dist/index.js` loads the **entire
+  module graph**, passes the fail-fast env check, connects Redis/DB, and reaches
+  `app.listen` (only failing on `EADDRINUSE` because the dev server holds 4000 —
+  proof the compiled server is fully functional).
+- **Web production build** (`npm run build:web` → `tsc -b && vite build`)
+  succeeds; emits `dist/index.html`, `sw.js`, `manifest.webmanifest`, workbox SW
+  (30 precache entries). The 760 kB main-chunk size warning is informational.
+- **All three workspaces** `typecheck` (`tsc --noEmit`, `tsc -b --noEmit` for
+  web) pass with zero errors.
+- `.gitignore` already excludes `.env*`, `dist/`, `node_modules/` — no secrets
+  or build artifacts committed.
+
+### What was created / changed
+- `apps/api/src/index.ts` — **STEP 1 + 8 hardening**: fail-fast boot check for
+  `DATABASE_URL`/`JWT_SECRET`/`REDIS_URL`/`WEB_APP_ORIGIN` (one message listing
+  all missing, `process.exit(1)`); `[startup]` logs (env, port, CORS origin);
+  CORS now allow-lists localhost **only when `NODE_ENV !== production`** (prod's
+  sole origin is `WEB_APP_ORIGIN`); `/health` now returns
+  `{ status, timestamp, environment }`.
+- `apps/api/package.json` — scripts: `build` → `tsc -p tsconfig.build.json`,
+  `db:generate` (`prisma generate`), `db:migrate` (`prisma migrate deploy`),
+  `db:setup` (`tsx scripts/migrate-and-seed.ts`), `postinstall` (`prisma
+  generate`). `start` unchanged (`node dist/index.js`).
+- `apps/api/tsconfig.build.json` — prod build config: extends the dev tsconfig,
+  scoped to `src` only (keeps `prisma/seed.ts` + `scripts/` out of `dist`), no
+  source maps/declarations.
+- `apps/api/scripts/migrate-and-seed.ts` (`db:setup`) — migrate deploy +
+  generate, and seeds **only** when `NODE_ENV !== production` **and**
+  `SEED_DATABASE=true`. Production never seeds.
+- `apps/api/railway.json`, `apps/api/nixpacks.toml`, `apps/api/Procfile` —
+  Railway config (Nixpacks builder, `/health` check, migrate-then-start).
+- `apps/web/vercel.json` + root `vercel.json` — Vite framework, workspace
+  install/build, SPA rewrites to `index.html`, `sw.js`/`sw-push.js` no-cache
+  headers, security headers.
+- `ENVIRONMENT.md` — full env-var reference (required vs optional, secret vs
+  public, per platform).
+- `DEPLOY.md` — the manual Railway + Vercel click-path.
+
+## Key decisions — this session (2026-07-20, part 20)
+
+### Railway Root Directory = `apps/api`, install from the repo root
+- The Railway service's Root Directory is set to `apps/api`, and
+  `nixpacks.toml`'s install phase does `cd ../.. && npm install` so npm
+  workspaces link `@bakeryops/shared` into the root `node_modules` (needed for
+  the `tsc` build's type resolution; erased at emit so absent at runtime). This
+  mirrors the Vercel model (Root Directory `apps/web`, install `cd ../.. && npm
+  install`) that the brief itself specifies. The build then runs `db:generate`
+  + `tsc`; start runs `db:migrate` + `node dist/index.js`. **Alternative**
+  (Root Directory = repo root) is supported by the committed root `vercel.json`
+  + a root `npm run build:api`, documented in DEPLOY.md's appendix.
+
+### Migrations auto-apply on deploy; production is NEVER seeded
+- `railway.json` `deploy.startCommand` (and the `Procfile` `web:`/`release:`)
+  run `prisma migrate deploy` before the server starts, so every deploy applies
+  pending migrations. The seed is **test data** and is guarded three ways: the
+  start command never calls it, `db:setup` refuses when `NODE_ENV=production`,
+  and even in dev it only seeds with `SEED_DATABASE=true`. **Consequence /
+  known gap**: a fresh prod DB has no login (no public sign-up; users are
+  owner-invited). The first owner + bakery must be bootstrapped by hand (SQL /
+  one-off script) — documented in DEPLOY.md §4 and added as the top post-deploy
+  TODO. Deliberately did **not** build a bootstrap script (out of this brief's
+  scope) nor relax the no-seed-in-prod rule.
+
+### `@bakeryops/shared` stays source-only — build works via type-erasure
+- Did **not** repoint shared's `package.json` to built JS, add project
+  references, or bundle the API. Because shared is pure types and all API
+  imports are type-only, `tsc` erases them; the existing build is sufficient and
+  the "consumed as source" invariant (dev + Vite) is preserved unchanged. If a
+  **runtime** value is ever added to `packages/shared`, this breaks — the API
+  would then need shared built to JS (or bundled). Flagged as a TODO.
+
+### CORS localhost is dev-only; `postinstall` runs `prisma generate`
+- Production (`NODE_ENV=production`) allows exactly one origin, `WEB_APP_ORIGIN`
+  — the localhost dev ports are conditionally excluded. `postinstall` →
+  `prisma generate` ensures the Prisma client exists after any install
+  (Railway build, local, and — harmlessly — Vercel's workspace install); the
+  Nixpacks build phase also runs `db:generate` as belt-and-suspenders.
+
 ## 2026-07-20 session (part 19): Orders tab counts were an inconsistent partition (investigated, then fixed)
 
 **Bug**: the Orders page showed e.g. `All (5) | Needs review 5 | Confirmed
@@ -2185,18 +2288,21 @@ but is no longer imported by `App.tsx`.)
 
 ## What to tackle next, in priority order
 
-Per direction given alongside this session's brief, **deployment to Railway
-(API) and Vercel (web) is next**:
+**Deployment config is done (part 20)** — all Railway/Vercel config files, the
+production-hardened server, ENVIRONMENT.md, and DEPLOY.md are committed; both
+apps build clean and typecheck. The remaining deploy work is **manual** (in the
+Railway/Vercel dashboards, per DEPLOY.md) plus:
 
-1. **Deployment — Railway (API) + Vercel (web)**: the explicit next
-   priority. Railway hosts `apps/api` (Node + the BullMQ worker) with managed
-   **Postgres** + **Redis** add-ons (run `prisma migrate deploy` on release);
-   Vercel hosts `apps/web` as a static build (set `VITE_API_URL` +
-   `VITE_VAPID_PUBLIC_KEY`). Needs: a validated env schema (replace the manual
-   `requireEnv` checks), production `WEB_APP_ORIGIN` (CORS) pointing at the
-   Vercel domain, the `apps/web` build over HTTPS (required for the SW/PWA),
-   and real VAPID/Anthropic/Meta/Intuit credentials swapped in. Then run a
-   real **Lighthouse PWA audit** on the deployed site and record the score.
+1. **Perform the actual deploy + first-owner bootstrap** — follow DEPLOY.md
+   (Railway API first, then Vercel web, then reconcile `WEB_APP_ORIGIN` /
+   `VITE_API_URL`). **Blocker for real use**: a fresh prod DB has no login (no
+   public sign-up; users are owner-invited) and production must not be seeded
+   with test data — so **build a minimal first-owner/bakery bootstrap** (a
+   dedicated `scripts/bootstrap-owner.ts` prompting for name/email/password, or
+   a documented SQL insert) instead of the hand-insert stopgap in DEPLOY.md §4.
+   Then run a real **Lighthouse PWA audit** on the HTTPS deployment and record
+   the score. Optionally replace the manual env checks with a validated schema
+   (zod) and swap in real VAPID/Anthropic/Meta/Intuit credentials.
 2. **Finish the WhatsApp integration for production** (scaffold has
    placeholder creds): (a) real Meta credentials so outbound `sendMessage`
    fires and the webhook **signature check** is enforced — needs
