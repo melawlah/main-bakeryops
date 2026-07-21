@@ -290,16 +290,36 @@ async function updateUserRole(userId: string, bakeryId: string, role: UserRole) 
   return toTeamMember(updated)
 }
 
-// Update editable team-member fields (currently just the WhatsApp number,
-// used for shift reminders + availability requests). `null` clears it.
-async function updateUser(userId: string, bakeryId: string, data: { whatsappNumber?: string | null }) {
+// Update editable team-member fields: name, email, and the WhatsApp number
+// (used for shift reminders + availability requests). A `null` whatsappNumber
+// clears it. Changing the email is guarded against colliding with another
+// user's email (the column is @unique).
+async function updateUser(
+  userId: string,
+  bakeryId: string,
+  data: { whatsappNumber?: string | null; name?: string; email?: string },
+) {
   const user = await prisma.user.findFirst({ where: { id: userId, bakeryId } })
   if (!user) {
     throw new Error(USER_NOT_FOUND_MESSAGE)
   }
+
+  // Only check uniqueness when the email actually changes — a no-op edit
+  // (same address) must not trip the "already in use" guard against itself.
+  if (data.email !== undefined && data.email !== user.email) {
+    const existing = await prisma.user.findUnique({ where: { email: data.email } })
+    if (existing && existing.id !== userId) {
+      throw new Error(EMAIL_IN_USE_MESSAGE)
+    }
+  }
+
   const updated = await prisma.user.update({
     where: { id: userId },
-    data: { ...(data.whatsappNumber !== undefined ? { whatsappNumber: data.whatsappNumber } : {}) },
+    data: {
+      ...(data.whatsappNumber !== undefined ? { whatsappNumber: data.whatsappNumber } : {}),
+      ...(data.name !== undefined ? { name: data.name } : {}),
+      ...(data.email !== undefined ? { email: data.email } : {}),
+    },
   })
   return toTeamMember(updated)
 }

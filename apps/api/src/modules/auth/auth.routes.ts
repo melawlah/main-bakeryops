@@ -185,22 +185,40 @@ authRouter.post('/invite', requireAuth, requireOwner, async (req: Request, res: 
   }
 })
 
-// PATCH /api/auth/users/:id — update editable fields (WhatsApp number).
+// PATCH /api/auth/users/:id — update editable fields (name, email, WhatsApp
+// number). Each field is optional; only those present in the body are changed.
 authRouter.patch('/users/:id', requireAuth, requireOwner, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const b = (req.body ?? {}) as Record<string, unknown>
+    const errors: FieldError[] = []
+
     if (b.whatsappNumber !== undefined && b.whatsappNumber !== null && typeof b.whatsappNumber !== 'string') {
-      return res.status(400).json({ errors: [{ field: 'whatsappNumber', message: 'Must be a string or null' }] })
+      errors.push({ field: 'whatsappNumber', message: 'Must be a string or null' })
     }
+    if (b.name !== undefined && (typeof b.name !== 'string' || b.name.trim().length === 0)) {
+      errors.push({ field: 'name', message: 'Must be a non-empty string' })
+    }
+    if (b.email !== undefined && (typeof b.email !== 'string' || !EMAIL_RE.test(b.email))) {
+      errors.push({ field: 'email', message: 'Must be a valid email address' })
+    }
+    if (errors.length > 0) {
+      return res.status(400).json({ errors })
+    }
+
     const whatsappNumber =
       b.whatsappNumber === null || b.whatsappNumber === '' ? null : (b.whatsappNumber as string | undefined)
     const member = await authService.updateUser(req.params.id, req.user!.bakeryId, {
       whatsappNumber: whatsappNumber?.trim() ?? whatsappNumber,
+      ...(b.name !== undefined ? { name: (b.name as string).trim() } : {}),
+      ...(b.email !== undefined ? { email: (b.email as string).trim().toLowerCase() } : {}),
     })
     res.json(member)
   } catch (err) {
     if (err instanceof Error && err.message === USER_NOT_FOUND_MESSAGE) {
       return res.status(404).json({ error: err.message })
+    }
+    if (err instanceof Error && err.message === EMAIL_IN_USE_MESSAGE) {
+      return res.status(409).json({ error: err.message })
     }
     next(err)
   }

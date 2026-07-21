@@ -454,7 +454,9 @@ function TeamTab({ onToast }: { onToast: (m: string) => void }) {
   const [inviteOpen, setInviteOpen] = useState(false)
   const [menuFor, setMenuFor] = useState<string | null>(null)
   const [roleEditFor, setRoleEditFor] = useState<string | null>(null)
-  const [waEditFor, setWaEditFor] = useState<string | null>(null)
+  const [editFor, setEditFor] = useState<string | null>(null)
+  const [nameInput, setNameInput] = useState('')
+  const [emailInput, setEmailInput] = useState('')
   const [waInput, setWaInput] = useState('')
   const [confirmDeactivate, setConfirmDeactivate] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -497,16 +499,33 @@ function TeamTab({ onToast }: { onToast: (m: string) => void }) {
     }
   }
 
-  async function saveWhatsapp(userId: string) {
+  const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+
+  async function saveDetails(userId: string) {
+    const name = nameInput.trim()
+    const email = emailInput.trim()
+    if (!name) {
+      onToast('Name cannot be empty.')
+      return
+    }
+    if (!EMAIL_RE.test(email)) {
+      onToast('Enter a valid email address.')
+      return
+    }
     setBusy(true)
     try {
-      await apiClient.patch(`/api/auth/users/${userId}`, { whatsappNumber: waInput.trim() || null })
+      await apiClient.patch(`/api/auth/users/${userId}`, {
+        name,
+        email,
+        whatsappNumber: waInput.trim() || null,
+      })
       await load()
-      setWaEditFor(null)
+      setEditFor(null)
       setMenuFor(null)
-      onToast('WhatsApp number updated')
-    } catch {
-      onToast('Could not update WhatsApp number. Try again.')
+      onToast('Details updated')
+    } catch (err) {
+      // Surfaces the server message (e.g. the email-already-in-use 409).
+      onToast(err instanceof Error ? err.message : 'Could not update details. Try again.')
     } finally {
       setBusy(false)
     }
@@ -569,7 +588,7 @@ function TeamTab({ onToast }: { onToast: (m: string) => void }) {
               {isOwner &&
                 menuFor === member.id &&
                 roleEditFor !== member.id &&
-                waEditFor !== member.id &&
+                editFor !== member.id &&
                 confirmDeactivate !== member.id && (
                   <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-espresso/5 pt-3">
                     <button
@@ -582,12 +601,14 @@ function TeamTab({ onToast }: { onToast: (m: string) => void }) {
                     <button
                       type="button"
                       onClick={() => {
+                        setNameInput(member.name)
+                        setEmailInput(member.email)
                         setWaInput(member.whatsappNumber ?? '')
-                        setWaEditFor(member.id)
+                        setEditFor(member.id)
                       }}
                       className="text-sm text-brick-oven hover:text-brick-oven/80"
                     >
-                      Edit WhatsApp
+                      Edit details
                     </button>
                     {!isSelf && (
                       <button
@@ -601,33 +622,58 @@ function TeamTab({ onToast }: { onToast: (m: string) => void }) {
                   </div>
                 )}
 
-              {waEditFor === member.id && (
-                <div className="mt-3 flex items-center gap-2 border-t border-espresso/5 pt-3">
-                  <input
-                    type="tel"
-                    value={waInput}
-                    onChange={(e) => setWaInput(e.target.value)}
-                    placeholder="+1506……"
-                    className="min-h-10 flex-1 rounded-lg border border-espresso/15 bg-flour-white px-3 text-sm text-espresso outline-none focus:border-brick-oven/50"
-                  />
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => saveWhatsapp(member.id)}
-                    className="rounded-lg bg-brick-oven px-3 py-1.5 text-sm text-white disabled:opacity-60"
-                  >
-                    Save
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWaEditFor(null)
-                      setMenuFor(null)
-                    }}
-                    className="text-sm text-espresso/50 hover:text-espresso"
-                  >
-                    Cancel
-                  </button>
+              {editFor === member.id && (
+                <div className="mt-3 flex flex-col gap-3 border-t border-espresso/5 pt-3">
+                  <div>
+                    <label className="block text-xs font-medium text-espresso/60">Name</label>
+                    <input
+                      type="text"
+                      value={nameInput}
+                      onChange={(e) => setNameInput(e.target.value)}
+                      placeholder="Full name"
+                      className="mt-1 min-h-10 w-full rounded-lg border border-espresso/15 bg-flour-white px-3 text-sm text-espresso outline-none focus:border-brick-oven/50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-espresso/60">Email</label>
+                    <input
+                      type="email"
+                      value={emailInput}
+                      onChange={(e) => setEmailInput(e.target.value)}
+                      placeholder="name@example.com"
+                      className="mt-1 min-h-10 w-full rounded-lg border border-espresso/15 bg-flour-white px-3 text-sm text-espresso outline-none focus:border-brick-oven/50"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-espresso/60">WhatsApp number</label>
+                    <input
+                      type="tel"
+                      value={waInput}
+                      onChange={(e) => setWaInput(e.target.value)}
+                      placeholder="+1506……"
+                      className="mt-1 min-h-10 w-full rounded-lg border border-espresso/15 bg-flour-white px-3 text-sm text-espresso outline-none focus:border-brick-oven/50"
+                    />
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => saveDetails(member.id)}
+                      className="rounded-lg bg-brick-oven px-3 py-1.5 text-sm text-white disabled:opacity-60"
+                    >
+                      {busy ? 'Saving...' : 'Save'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditFor(null)
+                        setMenuFor(null)
+                      }}
+                      className="text-sm text-espresso/50 hover:text-espresso"
+                    >
+                      Cancel
+                    </button>
+                  </div>
                 </div>
               )}
 
