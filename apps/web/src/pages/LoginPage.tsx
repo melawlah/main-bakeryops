@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
+import PasswordInput from '../components/ui/PasswordInput'
 
 function LoginPage() {
   const { login } = useAuth()
@@ -58,14 +59,13 @@ function LoginPage() {
           <label htmlFor="password" className="block text-sm font-medium text-espresso">
             Password
           </label>
-          <input
+          <PasswordInput
             id="password"
-            type="password"
             autoComplete="current-password"
             required
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            className="mt-1.5 min-h-12 w-full rounded-xl border border-espresso/15 bg-flour-white px-4 text-espresso outline-none focus:border-brick-oven/50"
+            wrapperClassName="mt-1.5"
           />
         </div>
 

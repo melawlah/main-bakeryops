@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { apiClient } from '../lib/api'
+import PasswordInput from '../components/ui/PasswordInput'
 
 function isValidPassword(password: string): boolean {
   return password.length >= 8 && /[A-Z]/.test(password) && /[0-9]/.test(password)
@@ -53,14 +54,13 @@ function ResetPasswordPage() {
           <label htmlFor="newPassword" className="block text-sm font-medium text-espresso">
             New password
           </label>
-          <input
+          <PasswordInput
             id="newPassword"
-            type="password"
             autoComplete="new-password"
             required
             value={newPassword}
             onChange={(e) => setNewPassword(e.target.value)}
-            className="mt-1.5 min-h-12 w-full rounded-xl border border-espresso/15 bg-flour-white px-4 text-espresso outline-none focus:border-brick-oven/50"
+            wrapperClassName="mt-1.5"
           />
         </div>
 
@@ -68,14 +68,13 @@ function ResetPasswordPage() {
           <label htmlFor="confirmPassword" className="block text-sm font-medium text-espresso">
             Confirm new password
           </label>
-          <input
+          <PasswordInput
             id="confirmPassword"
-            type="password"
             autoComplete="new-password"
             required
             value={confirmPassword}
             onChange={(e) => setConfirmPassword(e.target.value)}
-            className="mt-1.5 min-h-12 w-full rounded-xl border border-espresso/15 bg-flour-white px-4 text-espresso outline-none focus:border-brick-oven/50"
+            wrapperClassName="mt-1.5"
           />
         </div>
 
