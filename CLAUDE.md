@@ -8,6 +8,109 @@ every decision made, every `TODO:` left in the code, and what to tackle
 next. It's updated at the end of each work session rather than kept
 per-session, so treat it as the current source of truth, not a changelog.
 
+## 2026-07-21 session (part 21): role-based access control (staff vs owner/admin)
+
+Locked the app down by role. **STAFF** users now get a narrow, packing-focused
+experience; **OWNER/ADMIN** keep the full portal; **OWNER**-only surfaces
+(Settings, QuickBooks) stay owner-only. Enforced on **both** the API (403s +
+field sanitization) and the frontend (nav, route guards, redirects). Steps 6
+(team name/email editing) and 7 (password eye-toggle) were already delivered in
+the two prior sessions — verified against this brief and the Step-6 toast
+reworded to "User updated".
+
+### Verified this session (curl against the live dev API + typecheck + build)
+- **All three workspaces typecheck clean**; `npm run build --workspace=@bakeryops/web`
+  builds clean (PWA emitted, 30 precache entries).
+- **403 matrix** (owner token vs Franklin/STAFF token): dashboard
+  summary/alerts, `/api/clients`, `/api/inventory`, `/api/reporting/*`,
+  `/api/costs/*`, `/api/bakery/profile`, `/api/quickbooks/status`,
+  `/api/staff/team` → **200 owner / 403 staff**. `/api/staff/hours`,
+  `/api/staff/clock/history`, `/api/orders` → **200 for both**.
+- **Orders sanitization for STAFF**: staff response drops `totalAmount` and
+  `customerContact` (keys absent), reduces `client` to `{id,name}`, strips
+  `unitPrice`/`totalPrice`/`currency` from every item — while `customerName`
+  and quantities remain (needed to pack). Owner response keeps all fields.
+- `/api/orders?status=CONFIRMED&week=current` (the Packing feed) → 200 for staff.
+
+### What changed
+- **API mount guards** (`index.ts`): `/api/clients` + `/api/inventory` →
+  `requireAuth, requireRole('OWNER','ADMIN')`; `/api/bakery` + `/api/quickbooks`
+  (authed router) → `requireAuth, requireOwner`. `/api/reporting` + `/api/costs`
+  were already OWNER/ADMIN. `/api/orders` stays all-authenticated (sanitized).
+- **Dashboard** (`dashboard.routes.ts`): every route now `requireAuth` +
+  `requireRole('OWNER','ADMIN')`.
+- **Orders** (`orders.service.ts` + `orders.routes.ts`): added
+  `sanitizeOrderForStaff`; `getAll`/`getById`/`getByClient` take a `userRole`
+  and sanitize when it's `STAFF`; routes pass `req.user.role`.
+- **Staff** (`staff.routes.ts`): `/team` → OWNER/ADMIN; `/hours` filters to the
+  caller's own row for staff (owners/admins get the whole team);
+  `/clock/history` was already own-only (`req.user.userId`).
+- **Frontend**: `ProtectedRoute` gained a `roles?` prop (redirects
+  non-matching users to `/wholesale/production`); `App.tsx` gates
+  dashboard/orders/reporting/clients/inventory to OWNER/ADMIN and settings to
+  OWNER, and adds the `/wholesale/packing` route (all authenticated);
+  `AuthContext.login` redirects by role (STAFF → production, else dashboard) and
+  `LoginPage` no longer hardcodes `/wholesale`; `Sidebar` + `BottomTabBar`
+  render role-specific nav (staff: Production/Packing/Staff, no "More" drawer);
+  `StaffPage` shows staff only Clock in/out + SOPs (owner/admin see all four
+  tabs); new `PackingPage` (staff packing list).
+
+## Key decisions — this session (2026-07-21, part 21)
+
+### Role guards at the mount point (index.ts), not per-route, for whole-router gates
+- `clients`/`inventory`/`bakery`/`quickbooks` are gated entirely to a role, so
+  the guard goes once at the `app.use(...)` mount (covers every method/path
+  including `:id` variants) rather than being repeated per-route — less
+  repetition, impossible to miss a route. `dashboard` is the exception: it
+  applies `requireAuth` per-route internally, so `requireRole` was added
+  per-route there too (a mount-level `requireRole` would run before the
+  per-route `requireAuth` and see no `req.user`).
+
+### Existing stricter per-route guards are kept (not relaxed to the brief's OWNER/ADMIN)
+- The brief lists `DELETE /api/clients/:id` and the inventory `DELETE` /
+  `PATCH .../threshold` as OWNER/ADMIN, but those already carry a per-route
+  `requireOwner` (owner-only). This is a **hardening** brief, so keeping them
+  owner-only (stricter) is faithful to the intent (exclude staff) and I did
+  **not** loosen them to let admins delete. Documented deviation.
+
+### `sanitizeOrderForStaff` strips item pricing too (beyond the brief's example)
+- The brief's sample strips `totalAmount`, `customerContact`, and reduces
+  `client` to `{id,name}`. I also strip each item's `unitPrice`/`totalPrice`/
+  `currency` — the brief's stated goal is "no financial information", and the
+  packing view needs only product + quantity. Fields set to `undefined` are
+  dropped from the JSON entirely. Applied to `getByClient` as well (defensive —
+  orders routes are all-authenticated, so a staff user could hit it).
+
+### QuickBooks + Bakery are now OWNER-only across the board
+- Previously `/api/quickbooks/status` + invoice create/sync were any-authenticated
+  and `/api/bakery/*` was any-authenticated. The brief makes both owner-only, so
+  they're gated at the mount. **Consequence**: an ADMIN opening an order drawer
+  gets a 403 from `/api/quickbooks/status` — the drawer already
+  `.catch(() => setQbConnected(false))`, so it degrades gracefully (shows the QB
+  section as not connected) rather than crashing. `/api/bakery` is only called
+  from the owner-only Settings page, so no non-owner flow breaks.
+
+### Post-login redirect + route-guard fallback both target Production
+- `AuthContext.login` sends STAFF to `/wholesale/production` and everyone else
+  to `/wholesale` (removed the hardcoded `navigate('/wholesale')` in
+  `LoginPage`). `ProtectedRoute`'s `roles` mismatch also redirects to
+  `/wholesale/production` — the one page every authenticated user can reach — so
+  a staff user typing `/wholesale/clients` lands on Production, not a blank/403.
+
+### Staff bottom bar has no "More" (its drawer would be empty)
+- Staff nav is exactly Production / Packing / Staff — all fit as bottom tabs, so
+  the "More" button is hidden for staff (rendered only when the drawer has
+  items). Owner/admin keep Dashboard / Orders / Production / More. The staff
+  "SOPs" and "Clock in/out" from the brief's bottom-bar sketch are **tabs inside
+  the Staff page**, not routes, so they live under the Staff tab.
+
+### Timesheets-title-for-staff is moot; API filtering is the real enforcement
+- The brief asks the Timesheets tab to title staff hours "Your hours this week",
+  but Step 4 removes the Timesheets tab from the staff view entirely (staff see
+  only Clock in/out + SOPs). So no title change was needed; `/api/staff/hours`
+  still filters to the caller's own row for staff as defence-in-depth. Staff see
+  their own hours via the Clock tab.
+
 ## 2026-07-20 session (part 20): deployment — Railway (API) + Vercel (web)
 
 Prepared the monorepo to ship: `apps/api` → **Railway** (Node + Postgres +
@@ -1950,19 +2053,24 @@ bakeryops/
 | `/login` | public | `LoginPage` |
 | `/forgot-password` | public | `ForgotPasswordPage` |
 | `/reset-password` | public (reads `?token=`) | `ResetPasswordPage` |
-| `/wholesale` | `ProtectedRoute` | `WholesaleDashboard` (real) |
-| `/wholesale/orders` | `ProtectedRoute` | `OrdersPage` (real; reads `?status=`, `?clientId=`) |
-| `/wholesale/clients` | `ProtectedRoute` | `ClientsPage` (real) |
-| `/wholesale/production` | `ProtectedRoute` | `ProductionPage` (real) |
-| `/wholesale/reporting` | `ProtectedRoute` | `ReportingPage` (real, new this session; API owner/admin-only) |
-| `/wholesale/inventory` | `ProtectedRoute` | `InventoryPage` (real) |
-| `/wholesale/staff` | `ProtectedRoute` | `StaffPage` (real; Schedule/Timesheets/Clock/SOPs) |
-| `/wholesale/settings` | `ProtectedRoute` | `SettingsPage` (real; 6 tabs incl. Costs; sidebar entry owner-only) |
+| `/wholesale` | `ProtectedRoute roles={['OWNER','ADMIN']}` | `WholesaleDashboard` (real) |
+| `/wholesale/orders` | `ProtectedRoute roles={['OWNER','ADMIN']}` | `OrdersPage` (real; reads `?status=`, `?clientId=`) |
+| `/wholesale/clients` | `ProtectedRoute roles={['OWNER','ADMIN']}` | `ClientsPage` (real) |
+| `/wholesale/production` | `ProtectedRoute` (all authed) | `ProductionPage` (real) |
+| `/wholesale/packing` | `ProtectedRoute` (all authed) | `PackingPage` (real, part 21 — staff packing list) |
+| `/wholesale/reporting` | `ProtectedRoute roles={['OWNER','ADMIN']}` | `ReportingPage` (real; API owner/admin-only) |
+| `/wholesale/inventory` | `ProtectedRoute roles={['OWNER','ADMIN']}` | `InventoryPage` (real) |
+| `/wholesale/staff` | `ProtectedRoute` (all authed) | `StaffPage` (staff: Clock/SOPs; owner/admin: all 4 tabs) |
+| `/wholesale/settings` | `ProtectedRoute roles={['OWNER']}` | `SettingsPage` (real; 7 tabs incl. Costs + Integrations) |
 | `*` | public | `NotFoundPage` |
 
-Sidebar order: Dashboard · Orders (needs-review badge) · Production · Reports ·
-(Manage) Clients · Inventory · Staff · Settings (owner-only). (The Messages
-page was removed in part 13 — its review queue lives in Orders → Needs review.)
+Role gating (part 21): `ProtectedRoute` takes a `roles?` prop; a role mismatch
+redirects to `/wholesale/production`. Post-login, STAFF land on Production, others
+on the Dashboard. Sidebar/BottomTabBar render role-specific nav — **staff** see
+Production · Packing · Staff (no "More"); **owner/admin** see Dashboard · Orders ·
+Production · Reports · (Manage) Clients · Inventory · Staff · Settings (owner-only).
+(The Messages page was removed in part 13 — its review queue lives in Orders →
+Needs review.)
 
 **Every wholesale sidebar page is now real — no `PlaceholderPage` remains
 in the route table.** (`PlaceholderPage.tsx` still exists as a component

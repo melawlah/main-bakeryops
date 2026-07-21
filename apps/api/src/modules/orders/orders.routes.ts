@@ -126,12 +126,16 @@ ordersRouter.get('/', async (req: Request, res: Response, next: NextFunction) =>
       })
     }
 
-    const orders = await ordersService.getAll(req.user!.bakeryId, {
-      status: status as OrderStatus | undefined,
-      variant: variant as PortalVariant | undefined,
-      channel: channel as OrderChannel | undefined,
-      week: week as 'current' | undefined,
-    })
+    const orders = await ordersService.getAll(
+      req.user!.bakeryId,
+      {
+        status: status as OrderStatus | undefined,
+        variant: variant as PortalVariant | undefined,
+        channel: channel as OrderChannel | undefined,
+        week: week as 'current' | undefined,
+      },
+      req.user!.role, // pass role so the service can sanitize for STAFF
+    )
     res.json(orders)
   } catch (err) {
     next(err)
@@ -143,7 +147,7 @@ ordersRouter.get('/', async (req: Request, res: Response, next: NextFunction) =>
 // paths, so '/client/:clientId' (two segments) can never be shadowed by it.
 ordersRouter.get('/client/:clientId', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const orders = await ordersService.getByClient(req.params.clientId, req.user!.bakeryId)
+    const orders = await ordersService.getByClient(req.params.clientId, req.user!.bakeryId, req.user!.role)
     res.json(orders)
   } catch (err) {
     next(err)
@@ -152,7 +156,7 @@ ordersRouter.get('/client/:clientId', async (req: Request, res: Response, next: 
 
 ordersRouter.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const order = await ordersService.getById(req.params.id, req.user!.bakeryId)
+    const order = await ordersService.getById(req.params.id, req.user!.bakeryId, req.user!.role)
     if (!order) {
       return res.status(404).json({ error: `Order ${req.params.id} not found` })
     }

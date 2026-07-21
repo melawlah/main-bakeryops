@@ -11,6 +11,7 @@ import ProductionPage from './pages/wholesale/ProductionPage'
 import ReportingPage from './pages/wholesale/ReportingPage'
 import SettingsPage from './pages/wholesale/SettingsPage'
 import StaffPage from './pages/wholesale/StaffPage'
+import PackingPage from './pages/wholesale/PackingPage'
 import NotFoundPage from './pages/NotFoundPage'
 import ProtectedRoute from './components/ProtectedRoute'
 import InstallPrompt from './components/ui/InstallPrompt'
@@ -27,10 +28,12 @@ function App() {
       <Route path="/reset-password" element={<ResetPasswordPage />} />
 
       {/* Wholesale portal */}
+
+      {/* Owner + Admin only */}
       <Route
         path="/wholesale"
         element={
-          <ProtectedRoute>
+          <ProtectedRoute roles={['OWNER', 'ADMIN']}>
             <WholesaleDashboard />
           </ProtectedRoute>
         }
@@ -38,11 +41,47 @@ function App() {
       <Route
         path="/wholesale/orders"
         element={
-          <ProtectedRoute>
+          <ProtectedRoute roles={['OWNER', 'ADMIN']}>
             <OrdersPage />
           </ProtectedRoute>
         }
       />
+      <Route
+        path="/wholesale/reporting"
+        element={
+          <ProtectedRoute roles={['OWNER', 'ADMIN']}>
+            <ReportingPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/wholesale/clients"
+        element={
+          <ProtectedRoute roles={['OWNER', 'ADMIN']}>
+            <ClientsPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/wholesale/inventory"
+        element={
+          <ProtectedRoute roles={['OWNER', 'ADMIN']}>
+            <InventoryPage />
+          </ProtectedRoute>
+        }
+      />
+
+      {/* Owner only */}
+      <Route
+        path="/wholesale/settings"
+        element={
+          <ProtectedRoute roles={['OWNER']}>
+            <SettingsPage />
+          </ProtectedRoute>
+        }
+      />
+
+      {/* All authenticated users (incl. staff) */}
       <Route
         path="/wholesale/production"
         element={
@@ -52,26 +91,10 @@ function App() {
         }
       />
       <Route
-        path="/wholesale/reporting"
+        path="/wholesale/packing"
         element={
           <ProtectedRoute>
-            <ReportingPage />
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/wholesale/clients"
-        element={
-          <ProtectedRoute>
-            <ClientsPage />
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/wholesale/inventory"
-        element={
-          <ProtectedRoute>
-            <InventoryPage />
+            <PackingPage />
           </ProtectedRoute>
         }
       />
@@ -80,14 +103,6 @@ function App() {
         element={
           <ProtectedRoute>
             <StaffPage />
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/wholesale/settings"
-        element={
-          <ProtectedRoute>
-            <SettingsPage />
           </ProtectedRoute>
         }
       />

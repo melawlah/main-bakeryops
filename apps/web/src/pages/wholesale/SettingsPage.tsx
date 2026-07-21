@@ -522,7 +522,7 @@ function TeamTab({ onToast }: { onToast: (m: string) => void }) {
       await load()
       setEditFor(null)
       setMenuFor(null)
-      onToast('Details updated')
+      onToast('User updated')
     } catch (err) {
       // Surfaces the server message (e.g. the email-already-in-use 409).
       onToast(err instanceof Error ? err.message : 'Could not update details. Try again.')

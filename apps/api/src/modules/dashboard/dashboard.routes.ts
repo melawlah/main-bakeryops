@@ -1,10 +1,13 @@
 import { Router, type NextFunction, type Request, type Response } from 'express'
-import { requireAuth } from '../auth/auth.middleware.js'
+import { requireAuth, requireRole } from '../auth/auth.middleware.js'
 import { dashboardService } from './dashboard.service.js'
 
 export const dashboardRouter = Router()
 
-dashboardRouter.get('/summary', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+// The dashboard is a financial/operational overview — owners and admins only.
+const requireManager = requireRole('OWNER', 'ADMIN')
+
+dashboardRouter.get('/summary', requireAuth, requireManager, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const summary = await dashboardService.getWeekSummary(req.user!.bakeryId)
     res.json(summary)
@@ -13,7 +16,7 @@ dashboardRouter.get('/summary', requireAuth, async (req: Request, res: Response,
   }
 })
 
-dashboardRouter.get('/production', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+dashboardRouter.get('/production', requireAuth, requireManager, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const summary = await dashboardService.getProductionSummary(req.user!.bakeryId)
     res.json(summary)
@@ -22,7 +25,7 @@ dashboardRouter.get('/production', requireAuth, async (req: Request, res: Respon
   }
 })
 
-dashboardRouter.get('/alerts', requireAuth, async (req: Request, res: Response, next: NextFunction) => {
+dashboardRouter.get('/alerts', requireAuth, requireManager, async (req: Request, res: Response, next: NextFunction) => {
   try {
     const alerts = await dashboardService.getAlerts(req.user!.bakeryId)
     res.json(alerts)

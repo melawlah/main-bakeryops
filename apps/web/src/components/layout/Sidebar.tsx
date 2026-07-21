@@ -1,6 +1,6 @@
 import { useEffect, useState, type ComponentType } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { LayoutDashboard, ClipboardList, ChefHat, BarChart3, Users, Package, Calendar, Settings, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { LayoutDashboard, ClipboardList, ChefHat, BarChart3, Users, Package, PackageCheck, Calendar, Settings, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import type { DashboardAlert } from '@bakeryops/shared'
 import { useAuth } from '../../context/AuthContext'
 import { apiClient } from '../../lib/api'
@@ -17,16 +17,24 @@ interface NavItem {
   badgeKey?: 'review'
 }
 
-const PRIMARY_NAV: NavItem[] = [
+// Owner/admin navigation.
+const MANAGER_PRIMARY_NAV: NavItem[] = [
   { label: 'Dashboard', to: '/wholesale', icon: LayoutDashboard, exact: true },
   { label: 'Orders', to: '/wholesale/orders', icon: ClipboardList, badgeKey: 'review' },
   { label: 'Production', to: '/wholesale/production', icon: ChefHat },
   { label: 'Reports', to: '/wholesale/reporting', icon: BarChart3 },
 ]
 
-const MANAGE_NAV: NavItem[] = [
+const MANAGER_MANAGE_NAV: NavItem[] = [
   { label: 'Clients', to: '/wholesale/clients', icon: Users },
   { label: 'Inventory', to: '/wholesale/inventory', icon: Package },
+  { label: 'Staff', to: '/wholesale/staff', icon: Calendar },
+]
+
+// Staff navigation — only the pages they can access.
+const STAFF_NAV: NavItem[] = [
+  { label: 'Production', to: '/wholesale/production', icon: ChefHat },
+  { label: 'Packing', to: '/wholesale/packing', icon: PackageCheck },
   { label: 'Staff', to: '/wholesale/staff', icon: Calendar },
 ]
 
@@ -67,7 +75,7 @@ function titleCase(value: string): string {
 }
 
 function Sidebar() {
-  const { user, isOwner } = useAuth()
+  const { user, isOwner, isAdmin: isOwnerOrAdmin } = useAuth()
   const location = useLocation()
   const [collapsed, setCollapsed] = useState<boolean>(
     () => localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true',
@@ -83,6 +91,12 @@ function Sidebar() {
   // count (single source of truth) and refetches on every route change so
   // it clears as soon as the user works through the queue.
   useEffect(() => {
+    // The dashboard alerts endpoint is owner/admin-only — don't fetch it for
+    // staff (it would 403 on every navigation).
+    if (!isOwnerOrAdmin) {
+      setReviewBadge(0)
+      return
+    }
     let cancelled = false
     apiClient
       .get<{ alerts: DashboardAlert[] }>('/api/dashboard/alerts')
@@ -97,7 +111,7 @@ function Sidebar() {
     return () => {
       cancelled = true
     }
-  }, [location.pathname])
+  }, [location.pathname, isOwnerOrAdmin])
 
   function isActive(item: NavItem): boolean {
     return item.exact ? location.pathname === item.to : location.pathname.startsWith(item.to)
@@ -130,7 +144,7 @@ function Sidebar() {
       </div>
 
       <nav className="flex flex-col gap-1 px-2">
-        {PRIMARY_NAV.map((item) => (
+        {(isOwnerOrAdmin ? MANAGER_PRIMARY_NAV : STAFF_NAV).map((item) => (
           <NavRow
             key={item.to}
             item={item}
@@ -141,18 +155,21 @@ function Sidebar() {
         ))}
       </nav>
 
-      <div className="mt-6 px-2">
-        {collapsed ? (
-          <div className="mx-1 border-t border-flour-white/10" />
-        ) : (
-          <div className="px-3 text-[10px] tracking-widest text-flour-white/30">MANAGE</div>
-        )}
-        <nav className="mt-2 flex flex-col gap-1">
-          {MANAGE_NAV.map((item) => (
-            <NavRow key={item.to} item={item} collapsed={collapsed} active={isActive(item)} />
-          ))}
-        </nav>
-      </div>
+      {/* "Manage" section — owners and admins only. */}
+      {isOwnerOrAdmin && (
+        <div className="mt-6 px-2">
+          {collapsed ? (
+            <div className="mx-1 border-t border-flour-white/10" />
+          ) : (
+            <div className="px-3 text-[10px] tracking-widest text-flour-white/30">MANAGE</div>
+          )}
+          <nav className="mt-2 flex flex-col gap-1">
+            {MANAGER_MANAGE_NAV.map((item) => (
+              <NavRow key={item.to} item={item} collapsed={collapsed} active={isActive(item)} />
+            ))}
+          </nav>
+        </div>
+      )}
 
       <div className="mt-auto px-2 pb-4">
         {/* Settings is owner-only — the whole surface (bakery profile,

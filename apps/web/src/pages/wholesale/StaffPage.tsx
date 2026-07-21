@@ -5,25 +5,34 @@ import ScheduleTab from '../../components/staff/ScheduleTab'
 import TimesheetsTab from '../../components/staff/TimesheetsTab'
 import ClockTab from '../../components/staff/ClockTab'
 import SOPsTab from '../../components/staff/SOPsTab'
+import { useAuth } from '../../context/AuthContext'
 
 type TabKey = 'schedule' | 'timesheets' | 'clock' | 'sops'
 
-const TABS: { key: TabKey; label: string }[] = [
+const MANAGER_TABS: { key: TabKey; label: string }[] = [
   { key: 'schedule', label: 'Schedule' },
   { key: 'timesheets', label: 'Timesheets' },
   { key: 'clock', label: 'Clock in/out' },
   { key: 'sops', label: 'SOPs' },
 ]
 
+// Staff see only the two tabs they can act on.
+const STAFF_TABS: { key: TabKey; label: string }[] = [
+  { key: 'clock', label: 'Clock in/out' },
+  { key: 'sops', label: 'SOPs' },
+]
+
 function StaffPage() {
-  const [tab, setTab] = useState<TabKey>('schedule')
+  const { isAdmin: isOwnerOrAdmin } = useAuth()
+  const tabs = isOwnerOrAdmin ? MANAGER_TABS : STAFF_TABS
+  const [tab, setTab] = useState<TabKey>(isOwnerOrAdmin ? 'schedule' : 'clock')
   const [toastMessage, setToastMessage] = useState<string | null>(null)
 
   return (
     <AppLayout>
       <div className="max-w-4xl p-6 md:p-8">
         <div className="flex gap-6 overflow-x-auto border-b border-espresso/10">
-          {TABS.map((t) => (
+          {tabs.map((t) => (
             <button
               key={t.key}
               type="button"

@@ -52,14 +52,35 @@ export interface OrderFilters {
   week?: 'current'
 }
 
-function getAll(bakeryId: string, filters: OrderFilters = {}) {
+type OrderWithRelations = Awaited<ReturnType<typeof prisma.order.findFirst>> & {
+  client?: { id: string; name: string } | null
+  items?: Record<string, unknown>[]
+}
+
+// Strip financial + contact data so a STAFF user only sees what's needed to
+// pack an order: client name, products, quantities, status. Fields set to
+// `undefined` are dropped from the JSON response entirely. Item pricing
+// (unitPrice/totalPrice/currency) is stripped too — "no financial information".
+function sanitizeOrderForStaff(order: OrderWithRelations) {
+  return {
+    ...order,
+    totalAmount: undefined,
+    customerContact: undefined,
+    client: order.client ? { id: order.client.id, name: order.client.name } : undefined,
+    items: Array.isArray(order.items)
+      ? order.items.map((item) => ({ ...item, unitPrice: undefined, totalPrice: undefined, currency: undefined }))
+      : order.items,
+  }
+}
+
+async function getAll(bakeryId: string, filters: OrderFilters = {}, userRole?: string) {
   // Same Monday-Sunday boundary as dashboard.service.ts (see lib/week.ts)
   // — "this week" needs to mean the same thing everywhere it's used, on
   // the orders list and on the dashboard that links into it.
   const weekStart = getMostRecentMonday()
   const weekEnd = getWeekEnd(weekStart)
 
-  return prisma.order.findMany({
+  const orders = await prisma.order.findMany({
     where: {
       bakeryId,
       deletedAt: null,
@@ -71,21 +92,34 @@ function getAll(bakeryId: string, filters: OrderFilters = {}) {
     include: ORDER_INCLUDE,
     orderBy: { createdAt: 'desc' },
   })
+
+  if (userRole === 'STAFF') {
+    return orders.map((o) => sanitizeOrderForStaff(o as unknown as OrderWithRelations))
+  }
+  return orders
 }
 
-function getById(id: string, bakeryId: string) {
-  return prisma.order.findFirst({
+async function getById(id: string, bakeryId: string, userRole?: string) {
+  const order = await prisma.order.findFirst({
     where: { id, bakeryId, deletedAt: null },
     include: ORDER_INCLUDE,
   })
+  if (order && userRole === 'STAFF') {
+    return sanitizeOrderForStaff(order as unknown as OrderWithRelations)
+  }
+  return order
 }
 
-function getByClient(clientId: string, bakeryId: string) {
-  return prisma.order.findMany({
+async function getByClient(clientId: string, bakeryId: string, userRole?: string) {
+  const orders = await prisma.order.findMany({
     where: { clientId, bakeryId, deletedAt: null },
     include: ORDER_INCLUDE,
     orderBy: { createdAt: 'desc' },
   })
+  if (userRole === 'STAFF') {
+    return orders.map((o) => sanitizeOrderForStaff(o as unknown as OrderWithRelations))
+  }
+  return orders
 }
 
 async function create(data: CreateOrderDTO) {

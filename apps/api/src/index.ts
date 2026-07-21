@@ -114,21 +114,25 @@ app.use('/api/auth', authRouter)
 // target a single route within a mounted router.
 // TODO: replace SEEDED_BAKERY_ID (orders/clients/products routes) with
 // req.user.bakeryId now that req.user is real — see each module's TODO.
+// Orders stay open to ALL authenticated staff (staff need them for packing) —
+// the orders service sanitizes financial + contact fields for the STAFF role
+// (see orders.service.ts sanitizeOrderForStaff).
 app.use('/api/orders', requireAuth, ordersRouter)
-app.use('/api/clients', requireAuth, clientsRouter)
+// Clients are OWNER/ADMIN-only (staff never see client contact/financial data)
+// — gated at the mount so every route/method is covered. The extra per-route
+// requireOwner on DELETE inside clients.routes.ts still applies (stricter).
+app.use('/api/clients', requireAuth, requireRole('OWNER', 'ADMIN'), clientsRouter)
 app.use('/api/products', requireAuth, productsRouter)
 
-// dashboardRouter applies requireAuth per-route internally (see
-// dashboard.routes.ts) rather than at the mount point — it's also the
-// first module scoped by req.user.bakeryId directly rather than the
-// SEEDED_BAKERY_ID placeholder above, since it didn't exist before real
-// auth did.
+// dashboardRouter applies requireAuth + requireRole('OWNER','ADMIN') per-route
+// internally (see dashboard.routes.ts) rather than at the mount point — the
+// dashboard is a financial/ops overview, owners and admins only.
 app.use('/api/dashboard', dashboardRouter)
 
-// requireAuth applied here at the mount point (like orders/clients/products
-// above) — requireOwner for DELETE and PATCH .../threshold is applied
-// per-route inside inventory.routes.ts, same reasoning as clients/products.
-app.use('/api/inventory', requireAuth, inventoryRouter)
+// Inventory is OWNER/ADMIN-only (staff don't manage stock) — gated at the
+// mount so every route/method is covered. The extra per-route requireOwner on
+// DELETE / PATCH .../threshold inside inventory.routes.ts still applies.
+app.use('/api/inventory', requireAuth, requireRole('OWNER', 'ADMIN'), inventoryRouter)
 
 // Every route in costsRouter needs owner-level access (unlike inventory's
 // mixed per-route pattern) — "only owners manage costs" per the brief — so
@@ -144,10 +148,10 @@ app.use('/api/costs', requireAuth, requireRole('OWNER', 'ADMIN'), costsRouter)
 // pattern as inventory's per-route requireOwner.
 app.use('/api/production', requireAuth, productionRouter)
 
-// requireAuth at the mount point; the profile routes are readable/editable
-// by any authenticated user in the bakery (Settings itself is owner-gated
-// in the UI). Same pattern as inventory/production.
-app.use('/api/bakery', requireAuth, bakeryRouter)
+// Bakery/Settings is OWNER-only across every route (name, currency, labour
+// rate) — gated at the mount point. The web Settings page is already
+// owner-gated; this makes the API enforce it too.
+app.use('/api/bakery', requireAuth, requireOwner, bakeryRouter)
 
 // requireAuth at the mount point; schedule/shift/SOP *mutations* are
 // additionally gated with requireRole('OWNER','ADMIN') (SOP delete is
@@ -175,10 +179,11 @@ app.use('/api/notifications', notificationsPublicRouter)
 app.use('/api/notifications', notificationsRouter)
 
 // QuickBooks: /callback is public (Intuit redirects here after OAuth with no
-// auth header — the signed `state` carries the bakeryId); every other route
-// is authenticated (owner-gated per-route inside the router).
+// auth header — the signed `state` carries the bakeryId); every other route is
+// OWNER-only, gated at the mount point (the per-route requireOwner inside the
+// router is now redundant but harmless).
 app.use('/api/quickbooks', quickbooksPublicRouter)
-app.use('/api/quickbooks', quickbooksRouter)
+app.use('/api/quickbooks', requireAuth, requireOwner, quickbooksRouter)
 
 // TODO: Mount the remaining module routers here as each domain is (re)built
 // on top of Prisma. WhatsApp and QuickBooks modules were removed during

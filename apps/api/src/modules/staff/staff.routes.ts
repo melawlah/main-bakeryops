@@ -20,7 +20,8 @@ function parseWeekOf(value: unknown): Date | null {
 export const staffRouter = Router()
 
 // --- Team & hours ---
-staffRouter.get('/team', async (req: Request, res: Response, next: NextFunction) => {
+// Team roster is owner/admin-only (it exposes every member).
+staffRouter.get('/team', requireManager, async (req: Request, res: Response, next: NextFunction) => {
   try {
     res.json(await staffService.getTeam(req.user!.bakeryId))
   } catch (err) {
@@ -28,11 +29,14 @@ staffRouter.get('/team', async (req: Request, res: Response, next: NextFunction)
   }
 })
 
+// Weekly hours: owners/admins see the whole team; staff see only their own row.
 staffRouter.get('/hours', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const weekOf = parseWeekOf(req.query.weekOf)
     if (!weekOf) return res.status(400).json({ errors: [{ field: 'weekOf', message: 'Must be a valid ISO date' }] })
-    res.json(await staffService.getWeeklyHours(req.user!.bakeryId, weekOf))
+    const hours = await staffService.getWeeklyHours(req.user!.bakeryId, weekOf)
+    const isManager = req.user!.role === 'OWNER' || req.user!.role === 'ADMIN'
+    res.json(isManager ? hours : hours.filter((h) => h.userId === req.user!.userId))
   } catch (err) {
     next(err)
   }

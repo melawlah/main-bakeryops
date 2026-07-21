@@ -48,6 +48,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const result = await apiClient.post<{ user: AuthUser; token: string }>('/api/auth/login', dto)
     localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, result.token)
     setUser(result.user)
+    // Redirect based on role: staff land on Production (the one page they can
+    // access); owners/admins land on the Dashboard.
+    navigate(result.user.role === 'STAFF' ? '/wholesale/production' : '/wholesale')
   }
 
   function logout(): void {

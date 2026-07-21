@@ -8,6 +8,7 @@ import {
   MoreHorizontal,
   Users,
   Package,
+  PackageCheck,
   Calendar,
   Settings,
   ChevronRight,
@@ -24,12 +25,22 @@ interface TabItem {
   badgeKey?: 'review'
 }
 
-const TABS: TabItem[] = [
+// Owner/admin bottom tabs.
+const MANAGER_TABS: TabItem[] = [
   { label: 'Dashboard', to: '/wholesale', icon: LayoutDashboard, exact: true },
   { label: 'Orders', to: '/wholesale/orders', icon: ClipboardList, badgeKey: 'review' },
   { label: 'Production', to: '/wholesale/production', icon: ChefHat },
 ]
 
+// Staff bottom tabs — only what they can access (no "More" drawer; all their
+// pages fit in the bar). SOPs + Clock in/out are tabs inside the Staff page.
+const STAFF_TABS: TabItem[] = [
+  { label: 'Production', to: '/wholesale/production', icon: ChefHat },
+  { label: 'Packing', to: '/wholesale/packing', icon: PackageCheck },
+  { label: 'Staff', to: '/wholesale/staff', icon: Calendar },
+]
+
+// Owner/admin "More" drawer items (Settings appended for owners only).
 const DRAWER_ITEMS: TabItem[] = [
   { label: 'Reports', to: '/wholesale/reporting', icon: BarChart3 },
   { label: 'Clients', to: '/wholesale/clients', icon: Users },
@@ -42,14 +53,19 @@ const DRAWER_ITEMS: TabItem[] = [
 const SETTINGS_ITEM: TabItem = { label: 'Settings', to: '/wholesale/settings', icon: Settings }
 
 function BottomTabBar() {
-  const { isOwner } = useAuth()
+  const { isOwner, isAdmin: isOwnerOrAdmin } = useAuth()
   const location = useLocation()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [reviewBadge, setReviewBadge] = useState(0)
 
   // Combined "needs review" count (pending orders + unreviewed WhatsApp
   // messages) — reuses the dashboard alert as the single source of truth.
+  // Owner/admin-only endpoint, so only fetch it for them.
   useEffect(() => {
+    if (!isOwnerOrAdmin) {
+      setReviewBadge(0)
+      return
+    }
     let cancelled = false
     apiClient
       .get<{ alerts: DashboardAlert[] }>('/api/dashboard/alerts')
@@ -63,9 +79,12 @@ function BottomTabBar() {
     return () => {
       cancelled = true
     }
-  }, [location.pathname])
+  }, [location.pathname, isOwnerOrAdmin])
 
-  const drawerItems = isOwner ? [...DRAWER_ITEMS, SETTINGS_ITEM] : DRAWER_ITEMS
+  const tabs = isOwnerOrAdmin ? MANAGER_TABS : STAFF_TABS
+  // Staff have no extra pages beyond their tabs, so their "More" drawer is
+  // empty and the More button is hidden.
+  const drawerItems = isOwnerOrAdmin ? (isOwner ? [...DRAWER_ITEMS, SETTINGS_ITEM] : DRAWER_ITEMS) : []
 
   function isActive(item: TabItem): boolean {
     return item.exact ? location.pathname === item.to : location.pathname.startsWith(item.to)
@@ -79,7 +98,7 @@ function BottomTabBar() {
   return (
     <>
       <nav className="fixed inset-x-0 bottom-0 z-40 flex h-16 border-t border-espresso/10 bg-white pb-[env(safe-area-inset-bottom)] md:hidden">
-        {TABS.map((tab) => {
+        {tabs.map((tab) => {
           const Icon = tab.icon
           const active = isActive(tab)
           const showBadge = tab.badgeKey === 'review' && reviewBadge > 0
@@ -105,19 +124,21 @@ function BottomTabBar() {
             </Link>
           )
         })}
-        <button
-          type="button"
-          onClick={() => setDrawerOpen(true)}
-          className="relative flex flex-1 flex-col items-center justify-center gap-1"
-          aria-haspopup="true"
-          aria-expanded={drawerOpen}
-        >
-          <MoreHorizontal className={`h-5 w-5 ${moreIsActive ? 'text-brick-oven' : 'text-espresso/25'}`} />
-          <span className={`text-[10px] ${moreIsActive ? 'font-medium text-brick-oven' : 'text-espresso/25'}`}>
-            More
-          </span>
-          <span className={`h-[3px] w-[3px] rounded-full ${moreIsActive ? 'bg-brick-oven' : 'bg-transparent'}`} />
-        </button>
+        {drawerItems.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="relative flex flex-1 flex-col items-center justify-center gap-1"
+            aria-haspopup="true"
+            aria-expanded={drawerOpen}
+          >
+            <MoreHorizontal className={`h-5 w-5 ${moreIsActive ? 'text-brick-oven' : 'text-espresso/25'}`} />
+            <span className={`text-[10px] ${moreIsActive ? 'font-medium text-brick-oven' : 'text-espresso/25'}`}>
+              More
+            </span>
+            <span className={`h-[3px] w-[3px] rounded-full ${moreIsActive ? 'bg-brick-oven' : 'bg-transparent'}`} />
+          </button>
+        )}
       </nav>
 
       {drawerOpen && (

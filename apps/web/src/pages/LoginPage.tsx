@@ -1,11 +1,10 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import PasswordInput from '../components/ui/PasswordInput'
 
 function LoginPage() {
   const { login } = useAuth()
-  const navigate = useNavigate()
   const location = useLocation()
   const successMessage = (location.state as { message?: string } | null)?.message
 
@@ -21,11 +20,9 @@ function LoginPage() {
     setIsSubmitting(true)
 
     try {
+      // login() handles the post-login redirect based on the user's role
+      // (staff → Production, owner/admin → Dashboard) — see AuthContext.
       await login({ email, password, rememberMe })
-      // TODO: redirect to the route the user was headed to (or branch on
-      // portalVariant) once there's more than one protected route to send
-      // them back to.
-      navigate('/wholesale')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong. Try again.')
     } finally {
