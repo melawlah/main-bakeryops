@@ -8,6 +8,47 @@ every decision made, every `TODO:` left in the code, and what to tackle
 next. It's updated at the end of each work session rather than kept
 per-session, so treat it as the current source of truth, not a changelog.
 
+## 2026-07-21 session (part 22): reverse the Packing page — staff use Orders instead
+
+Undid part 21's separate staff **Packing** page. Staff now access the real
+**Orders** page directly (the backend already sanitizes financials + contact for
+the STAFF role via `sanitizeOrderForStaff`, so no sensitive data leaks — that
+enforcement is unchanged). Frontend-only change.
+
+### What changed
+- **Deleted** `apps/web/src/pages/wholesale/PackingPage.tsx`.
+- `App.tsx`: removed the `PackingPage` import + the `/wholesale/packing` route;
+  **moved `/wholesale/orders` out of the OWNER/ADMIN group to the all-authenticated
+  group** (no `roles` prop) so staff can open it.
+- `Sidebar.tsx`: `STAFF_NAV` is now **Orders · Production · Staff** (Packing
+  removed, Orders added); dropped the now-unused `PackageCheck` import.
+- `BottomTabBar.tsx`: `STAFF_TABS` is now **Orders · Production · Staff**
+  (Packing removed); dropped `PackageCheck`.
+- `AuthContext.tsx`: staff post-login redirect now → **`/wholesale/orders`**
+  (was `/wholesale/production`).
+
+### Verified
+- All three workspaces typecheck clean; `npm run build --workspace=@bakeryops/web`
+  builds clean; no `Packing`/`packing` references remain in `apps/web/src`.
+- Against the live API with a STAFF token, both endpoints the Orders page loads
+  return **200**: `/api/orders` (sanitized) and
+  `/api/whatsapp/messages?status=REVIEW_REQUIRED&hasOrder=false` — so the page
+  loads without a 403. Orders remain sanitized for staff (no totalAmount /
+  customerContact / item pricing; client reduced to `{id,name}`).
+
+### Decisions
+- **Staff bottom bar has no "More" button** (brief listed "Orders | Production |
+  Staff | More", but staff have no pages beyond those three tabs, so the More
+  drawer is empty and the button stays hidden — the `drawerItems.length > 0`
+  guard from part 21 handles this). Showing an empty drawer would be broken UX;
+  all three meaningful tabs are present.
+- **`ProtectedRoute`'s role-mismatch fallback stays `/wholesale/production`** —
+  still a valid all-access page; not worth changing for this narrow brief.
+- The part-21 backend sanitization + the OWNER/ADMIN gates on
+  dashboard/clients/inventory/reporting/costs/bakery/quickbooks are all
+  **unchanged** — only Orders' frontend route restriction was lifted (the API
+  already treated `/api/orders` as all-authenticated + sanitized).
+
 ## 2026-07-21 session (part 21): role-based access control (staff vs owner/admin)
 
 Locked the app down by role. **STAFF** users now get a narrow, packing-focused
@@ -2054,21 +2095,22 @@ bakeryops/
 | `/forgot-password` | public | `ForgotPasswordPage` |
 | `/reset-password` | public (reads `?token=`) | `ResetPasswordPage` |
 | `/wholesale` | `ProtectedRoute roles={['OWNER','ADMIN']}` | `WholesaleDashboard` (real) |
-| `/wholesale/orders` | `ProtectedRoute roles={['OWNER','ADMIN']}` | `OrdersPage` (real; reads `?status=`, `?clientId=`) |
+| `/wholesale/orders` | `ProtectedRoute` (all authed) | `OrdersPage` (real; reads `?status=`, `?clientId=`; sanitized for staff) |
 | `/wholesale/clients` | `ProtectedRoute roles={['OWNER','ADMIN']}` | `ClientsPage` (real) |
 | `/wholesale/production` | `ProtectedRoute` (all authed) | `ProductionPage` (real) |
-| `/wholesale/packing` | `ProtectedRoute` (all authed) | `PackingPage` (real, part 21 — staff packing list) |
 | `/wholesale/reporting` | `ProtectedRoute roles={['OWNER','ADMIN']}` | `ReportingPage` (real; API owner/admin-only) |
 | `/wholesale/inventory` | `ProtectedRoute roles={['OWNER','ADMIN']}` | `InventoryPage` (real) |
 | `/wholesale/staff` | `ProtectedRoute` (all authed) | `StaffPage` (staff: Clock/SOPs; owner/admin: all 4 tabs) |
 | `/wholesale/settings` | `ProtectedRoute roles={['OWNER']}` | `SettingsPage` (real; 7 tabs incl. Costs + Integrations) |
 | `*` | public | `NotFoundPage` |
 
-Role gating (part 21): `ProtectedRoute` takes a `roles?` prop; a role mismatch
-redirects to `/wholesale/production`. Post-login, STAFF land on Production, others
-on the Dashboard. Sidebar/BottomTabBar render role-specific nav — **staff** see
-Production · Packing · Staff (no "More"); **owner/admin** see Dashboard · Orders ·
-Production · Reports · (Manage) Clients · Inventory · Staff · Settings (owner-only).
+Role gating (part 21, amended part 22): `ProtectedRoute` takes a `roles?` prop; a
+role mismatch redirects to `/wholesale/production`. Post-login, STAFF land on
+**Orders** (part 22; was Production), others on the Dashboard. Sidebar/BottomTabBar
+render role-specific nav — **staff** see Orders · Production · Staff (no "More");
+**owner/admin** see Dashboard · Orders · Production · Reports · (Manage) Clients ·
+Inventory · Staff · Settings (owner-only). The separate staff Packing page from
+part 21 was removed in part 22 — staff use the sanitized Orders page instead.
 (The Messages page was removed in part 13 — its review queue lives in Orders →
 Needs review.)
 

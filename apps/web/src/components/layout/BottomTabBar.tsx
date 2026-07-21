@@ -8,7 +8,6 @@ import {
   MoreHorizontal,
   Users,
   Package,
-  PackageCheck,
   Calendar,
   Settings,
   ChevronRight,
@@ -32,11 +31,13 @@ const MANAGER_TABS: TabItem[] = [
   { label: 'Production', to: '/wholesale/production', icon: ChefHat },
 ]
 
-// Staff bottom tabs — only what they can access (no "More" drawer; all their
-// pages fit in the bar). SOPs + Clock in/out are tabs inside the Staff page.
+// Staff bottom tabs. Orders is available to all authenticated users (the API
+// sanitizes financial/contact data for staff). Staff have no extra pages
+// beyond these tabs, so their "More" drawer is empty and the button is hidden.
+// SOPs + Clock in/out are tabs inside the Staff page.
 const STAFF_TABS: TabItem[] = [
+  { label: 'Orders', to: '/wholesale/orders', icon: ClipboardList },
   { label: 'Production', to: '/wholesale/production', icon: ChefHat },
-  { label: 'Packing', to: '/wholesale/packing', icon: PackageCheck },
   { label: 'Staff', to: '/wholesale/staff', icon: Calendar },
 ]
 

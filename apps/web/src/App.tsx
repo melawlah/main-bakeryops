@@ -11,7 +11,6 @@ import ProductionPage from './pages/wholesale/ProductionPage'
 import ReportingPage from './pages/wholesale/ReportingPage'
 import SettingsPage from './pages/wholesale/SettingsPage'
 import StaffPage from './pages/wholesale/StaffPage'
-import PackingPage from './pages/wholesale/PackingPage'
 import NotFoundPage from './pages/NotFoundPage'
 import ProtectedRoute from './components/ProtectedRoute'
 import InstallPrompt from './components/ui/InstallPrompt'
@@ -35,14 +34,6 @@ function App() {
         element={
           <ProtectedRoute roles={['OWNER', 'ADMIN']}>
             <WholesaleDashboard />
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/wholesale/orders"
-        element={
-          <ProtectedRoute roles={['OWNER', 'ADMIN']}>
-            <OrdersPage />
           </ProtectedRoute>
         }
       />
@@ -83,18 +74,18 @@ function App() {
 
       {/* All authenticated users (incl. staff) */}
       <Route
-        path="/wholesale/production"
+        path="/wholesale/orders"
         element={
           <ProtectedRoute>
-            <ProductionPage />
+            <OrdersPage />
           </ProtectedRoute>
         }
       />
       <Route
-        path="/wholesale/packing"
+        path="/wholesale/production"
         element={
           <ProtectedRoute>
-            <PackingPage />
+            <ProductionPage />
           </ProtectedRoute>
         }
       />

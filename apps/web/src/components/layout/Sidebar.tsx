@@ -1,6 +1,6 @@
 import { useEffect, useState, type ComponentType } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { LayoutDashboard, ClipboardList, ChefHat, BarChart3, Users, Package, PackageCheck, Calendar, Settings, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
+import { LayoutDashboard, ClipboardList, ChefHat, BarChart3, Users, Package, Calendar, Settings, PanelLeftClose, PanelLeftOpen } from 'lucide-react'
 import type { DashboardAlert } from '@bakeryops/shared'
 import { useAuth } from '../../context/AuthContext'
 import { apiClient } from '../../lib/api'
@@ -31,10 +31,11 @@ const MANAGER_MANAGE_NAV: NavItem[] = [
   { label: 'Staff', to: '/wholesale/staff', icon: Calendar },
 ]
 
-// Staff navigation — only the pages they can access.
+// Staff navigation — only the pages they can access. Orders is available to
+// all authenticated users (the API sanitizes financial/contact data for staff).
 const STAFF_NAV: NavItem[] = [
+  { label: 'Orders', to: '/wholesale/orders', icon: ClipboardList },
   { label: 'Production', to: '/wholesale/production', icon: ChefHat },
-  { label: 'Packing', to: '/wholesale/packing', icon: PackageCheck },
   { label: 'Staff', to: '/wholesale/staff', icon: Calendar },
 ]
 
