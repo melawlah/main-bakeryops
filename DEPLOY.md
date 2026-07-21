@@ -38,8 +38,9 @@ the two origins together.
 ### 1b. Configure the API service
 1. Open the service created from the repo → **Settings**.
 2. **Root Directory:** set to **`apps/api`**.
-   - The committed `apps/api/nixpacks.toml` handles the rest: it installs the
-     whole workspace from the repo root (`cd ../.. && npm install`, so the
+   - The committed `apps/api/nixpacks.toml` handles the rest: Railway copies the
+     full monorepo to `/app`, so it installs the whole workspace from the repo
+     root (`cd /app && npm install --ignore-scripts`, so the
      `@bakeryops/shared` types resolve), runs `prisma generate` + `tsc`, then
      starts with `prisma migrate deploy` + `node dist/index.js`.
    - `apps/api/railway.json` sets the Nixpacks builder, the `/health` health

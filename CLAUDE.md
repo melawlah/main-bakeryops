@@ -73,14 +73,19 @@ repointing shared's exports — the existing `tsc` build already works.
 
 ## Key decisions — this session (2026-07-20, part 20)
 
-### Railway Root Directory = `apps/api`, install from the repo root
-- The Railway service's Root Directory is set to `apps/api`, and
-  `nixpacks.toml`'s install phase does `cd ../.. && npm install` so npm
-  workspaces link `@bakeryops/shared` into the root `node_modules` (needed for
-  the `tsc` build's type resolution; erased at emit so absent at runtime). This
-  mirrors the Vercel model (Root Directory `apps/web`, install `cd ../.. && npm
-  install`) that the brief itself specifies. The build then runs `db:generate`
-  + `tsc`; start runs `db:migrate` + `node dist/index.js`. **Alternative**
+### Railway Root Directory = `apps/api`, install at `/app` with `--ignore-scripts`
+- The Railway service's Root Directory is set to `apps/api`. Railway copies the
+  **full monorepo to `/app`**, so `nixpacks.toml` uses absolute paths: install
+  is `cd /app && npm install --ignore-scripts` (an earlier `cd ../..` tried to
+  step above the container's WORKDIR, which doesn't exist). The root install
+  links `@bakeryops/shared` into the root `node_modules` (needed for the `tsc`
+  build's type resolution; erased at emit so absent at runtime). **Post-fix:**
+  install runs with `--ignore-scripts` and there is **no `postinstall`** —
+  running `prisma generate` during the workspace install caused npm's
+  `Tracker "idealTree" already exists` reentrancy error and failed the Railway
+  build. Prisma client generation now happens **only** in the build phase
+  (`cd /app/apps/api && npx prisma generate`), then `npm run build` (`tsc`);
+  start runs `prisma migrate deploy` + `node dist/index.js`. **Alternative**
   (Root Directory = repo root) is supported by the committed root `vercel.json`
   + a root `npm run build:api`, documented in DEPLOY.md's appendix.
 
