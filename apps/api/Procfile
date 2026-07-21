@@ -1,6 +1,0 @@
-# Railway / Heroku-style process file. railway.json's deploy.startCommand takes
-# precedence over `web:` when both are present; this Procfile is the fallback
-# and also declares a `release:` phase so migrations run once per deploy,
-# before the new version starts serving traffic.
-web: npm run db:migrate && npm run start
-release: npm run db:migrate

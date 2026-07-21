@@ -37,14 +37,18 @@ the two origins together.
 
 ### 1b. Configure the API service
 1. Open the service created from the repo → **Settings**.
-2. **Root Directory:** set to **`apps/api`**.
-   - The committed `apps/api/nixpacks.toml` handles the rest: Railway copies the
-     full monorepo to `/app`, so it installs the whole workspace from the repo
-     root (`cd /app && npm install --ignore-scripts`, so the
-     `@bakeryops/shared` types resolve), runs `prisma generate` + `tsc`, then
-     starts with `prisma migrate deploy` + `node dist/index.js`.
-   - `apps/api/railway.json` sets the Nixpacks builder, the `/health` health
-     check, and a start command that applies migrations before serving.
+2. **Root Directory:** leave it **EMPTY (the repo root)** — do **not** set it to
+   `apps/api`. This is essential: with Root Directory = `apps/api`, Railway
+   isolates the build context to that subfolder, so the root `workspaces` config
+   and `packages/shared` are absent and npm tries to fetch `@bakeryops/shared`
+   from the public registry (→ 404). Building from the repo root keeps the whole
+   workspace present so it resolves as a local link.
+   - The committed **root** `nixpacks.toml` + `railway.json` drive the build:
+     `npm install --ignore-scripts` at the root (workspace links resolve), then
+     `prisma generate` + `npm run build:api` (`tsc`), then start with
+     `prisma migrate deploy` + `node apps/api/dist/index.js`. `railway.json` also
+     sets the Nixpacks builder, the `/health` check, and the migrate-then-start
+     command.
 3. **Build/Start commands:** leave blank — the committed config files drive them.
 
 ### 1c. Environment variables (service → Variables)
@@ -148,10 +152,14 @@ entered through the app UI.
 
 ---
 
-## Appendix — alternative: Root Directory = repo root
+## Note on Root Directory (why the two platforms differ)
 
-If you prefer not to set a per-service Root Directory, the repo also carries
-root-level `vercel.json` (build `npm run build:web`, output `apps/web/dist`) and
-the API can be built from the root with `npm install && npm run build:api`. The
-per-app config (Root Directory = `apps/api` / `apps/web`) documented above is
-the recommended path and mirrors the two-service model.
+- **Railway (API): Root Directory = repo root (empty).** The API build needs the
+  full npm workspace present so `@bakeryops/shared` resolves as a local link
+  rather than a (nonexistent) registry package — so it must build from the root,
+  driven by the root `nixpacks.toml` + `railway.json`.
+- **Vercel (web): Root Directory = `apps/web`.** Vite bundles `@bakeryops/shared`
+  from source, and `apps/web/vercel.json` runs the install from the repo root
+  (`cd ../.. && npm install`) so the workspace is still set up. A root-level
+  `vercel.json` is also committed if you'd rather set Vercel's Root Directory to
+  the repo root instead (build `npm run build:web`, output `apps/web/dist`).

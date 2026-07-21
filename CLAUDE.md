@@ -73,21 +73,33 @@ repointing shared's exports — the existing `tsc` build already works.
 
 ## Key decisions — this session (2026-07-20, part 20)
 
-### Railway Root Directory = `apps/api`, install at `/app` with `--ignore-scripts`
-- The Railway service's Root Directory is set to `apps/api`. Railway copies the
-  **full monorepo to `/app`**, so `nixpacks.toml` uses absolute paths: install
-  is `cd /app && npm install --ignore-scripts` (an earlier `cd ../..` tried to
-  step above the container's WORKDIR, which doesn't exist). The root install
-  links `@bakeryops/shared` into the root `node_modules` (needed for the `tsc`
-  build's type resolution; erased at emit so absent at runtime). **Post-fix:**
-  install runs with `--ignore-scripts` and there is **no `postinstall`** —
-  running `prisma generate` during the workspace install caused npm's
-  `Tracker "idealTree" already exists` reentrancy error and failed the Railway
-  build. Prisma client generation now happens **only** in the build phase
-  (`cd /app/apps/api && npx prisma generate`), then `npm run build` (`tsc`);
-  start runs `prisma migrate deploy` + `node dist/index.js`. **Alternative**
-  (Root Directory = repo root) is supported by the committed root `vercel.json`
-  + a root `npm run build:api`, documented in DEPLOY.md's appendix.
+### Railway Root Directory = **repo root** (config lives at the root)
+- Railway must build the API **from the monorepo root** (Root Directory left
+  EMPTY), so `nixpacks.toml` + `railway.json` live at the **repo root**, not in
+  `apps/api`. Three deploy failures walked this in:
+  1. **`postinstall` → `Tracker "idealTree" already exists`** — a `postinstall`
+     running `prisma generate` during the workspace `npm install` triggered npm's
+     reentrancy error. Fix: removed `postinstall`; install uses
+     `--ignore-scripts`; Prisma generate moved to the build phase only.
+  2. **`cd ../..` → path above WORKDIR** — an install that stepped above the
+     container root.
+  3. **`@bakeryops/shared` 404 from the npm registry** — the real root cause:
+     with **Root Directory = `apps/api`**, Railway isolates the build context to
+     that subfolder, so the root `workspaces` config and `packages/shared` are
+     absent and npm treats `@bakeryops/shared` as a registry package. Confirmed
+     the local lockfile records it as a workspace link
+     (`"resolved":"packages/shared","link":true`) — the setup is correct; only
+     the isolated context broke it.
+- **Final config (root-based):** `nixpacks.toml` install
+  `npm install --ignore-scripts` (at `/app` = repo root, so the whole workspace
+  is present and `@bakeryops/shared` links locally; type-only import, erased at
+  emit → no runtime dep), build `npx prisma generate --schema=apps/api/prisma/
+  schema.prisma` + `npm run build:api` (`tsc`), start `cd apps/api && prisma
+  migrate deploy && node dist/index.js`. `railway.json` sets the Nixpacks
+  builder, `/health` check, and the same migrate-then-start command.
+- **Vercel differs on purpose:** web keeps Root Directory = `apps/web` (Vite
+  bundles shared from source; `apps/web/vercel.json` installs from the repo root
+  via `cd ../..`). See DEPLOY.md's "Note on Root Directory".
 
 ### Migrations auto-apply on deploy; production is NEVER seeded
 - `railway.json` `deploy.startCommand` (and the `Procfile` `web:`/`release:`)

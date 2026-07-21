@@ -1,0 +1,37 @@
+# Nixpacks build for the BakeryOps API — runs from the MONOREPO ROOT.
+#
+# Deploy model: leave the Railway service's **Root Directory EMPTY (repo root)**.
+# This is required: with Root Directory = apps/api, Railway isolates the build
+# context to that subfolder, so the root `workspaces` config and the sibling
+# `packages/shared` are absent — npm then tries to fetch `@bakeryops/shared`
+# from the public registry and fails with a 404. Building from the root keeps
+# the whole workspace present so `@bakeryops/shared` resolves as a local link.
+#
+# `--ignore-scripts` on install avoids the npm "Tracker 'idealTree' already
+# exists" reentrancy error (no lifecycle scripts run during the workspace
+# install); Prisma client generation happens explicitly in the build phase.
+# The API imports `@bakeryops/shared` for TYPES ONLY (erased at compile), so
+# `dist/` has no runtime dependency on it — only the build needs it resolvable.
+#
+# Redis (BullMQ) and Postgres are Railway plugins; their connection strings
+# arrive as REDIS_URL / DATABASE_URL (see ENVIRONMENT.md). openssl is included
+# for Prisma's query engine.
+
+[phases.setup]
+nixPkgs = ["nodejs_20", "openssl"]
+
+[phases.install]
+cmds = ["npm install --ignore-scripts"]
+
+# Run prisma/tsc via the workspace scripts (npm run … --workspace apps/api).
+# The prisma binary is only in apps/api/node_modules/.bin (npm doesn't hoist
+# it to the root), so a root-level `npx prisma` fails with "command not found";
+# the workspace scripts run in apps/api's context where the bin resolves.
+[phases.build]
+cmds = [
+  "npm run db:generate --workspace apps/api",
+  "npm run build:api"
+]
+
+[start]
+cmd = "npm run db:migrate --workspace apps/api && npm run start --workspace apps/api"
