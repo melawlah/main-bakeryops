@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Calendar, Check, ChevronDown, ChevronLeft, ChevronRight, Plus, X } from 'lucide-react'
 import type {
   Schedule,
   SchedulePeriod,
@@ -51,34 +51,74 @@ function ScheduleTab({ onToast }: { onToast: (m: string) => void }) {
   const [addingDay, setAddingDay] = useState(false)
   const [unavail, setUnavail] = useState<StaffUnavailability[]>([])
   const [notifCounts, setNotifCounts] = useState<Record<string, number>>({})
+  // Key of the slot whose assign/remove request is in flight, so the slot can
+  // show progress and reject double-taps.
+  const [pendingCell, setPendingCell] = useState<string | null>(null)
 
   const weekIso = useMemo(() => weekStart.toISOString(), [weekStart])
   const stepWeeks = PERIODS.find((p) => p.value === period)!.weeks
 
-  const load = useCallback(async () => {
-    setIsLoading(true)
-    try {
-      const [sched, sh, tm, un] = await Promise.all([
-        apiClient.get<Schedule | null>(`/api/staff/schedule?weekOf=${weekIso}`),
-        apiClient.get<ShiftTemplate[]>('/api/staff/shifts'),
-        apiClient.get<TeamMemberWithClock[]>('/api/staff/team'),
-        apiClient.get<StaffUnavailability[]>(`/api/staff/unavailability?weekOf=${weekIso}`),
-      ])
-      setSchedule(sched)
-      setShifts(sh)
-      setTeam(tm)
-      setUnavail(un)
-      setDayIdx(0)
-    } catch {
-      onToast('Could not load the schedule. Try again.')
-    } finally {
-      setIsLoading(false)
-    }
-  }, [weekIso, onToast])
+  // `silent` refetches in the background: it leaves the grid on screen instead
+  // of swapping it for the loading skeleton. Assigning someone used to blank
+  // the whole grid and reset the mobile day pager, which read as "nothing
+  // happened" — the assignment had in fact been saved.
+  const load = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!opts?.silent) setIsLoading(true)
+      try {
+        const [sched, sh, tm, un] = await Promise.all([
+          apiClient.get<Schedule | null>(`/api/staff/schedule?weekOf=${weekIso}`),
+          apiClient.get<ShiftTemplate[]>('/api/staff/shifts'),
+          apiClient.get<TeamMemberWithClock[]>('/api/staff/team'),
+          apiClient.get<StaffUnavailability[]>(`/api/staff/unavailability?weekOf=${weekIso}`),
+        ])
+        setSchedule(sched)
+        setShifts(sh)
+        setTeam(tm)
+        setUnavail(un)
+      } catch {
+        onToast('Could not load the schedule. Try again.')
+      } finally {
+        if (!opts?.silent) setIsLoading(false)
+      }
+    },
+    [weekIso, onToast],
+  )
 
   useEffect(() => {
     load()
   }, [load])
+
+  // Reset the mobile day pager only when the week actually changes — not on
+  // every background refresh.
+  useEffect(() => {
+    setDayIdx(0)
+  }, [weekIso])
+
+  // Dismiss the open assign dropdown on an outside click or Escape.
+  // The grid renders every slot twice (desktop columns + the mobile pager are
+  // both in the DOM, one hidden by CSS), so "inside" is matched by attribute
+  // rather than by a single ref — a ref would bind to whichever copy rendered
+  // last and treat a click on the visible dropdown as outside, closing it on
+  // mousedown before the click could land.
+  useEffect(() => {
+    if (!openCell) return
+    function onPointerDown(e: MouseEvent | TouchEvent) {
+      const target = e.target as Element | null
+      if (!target?.closest?.('[data-assign-open="true"]')) setOpenCell(null)
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setOpenCell(null)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('touchstart', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('touchstart', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [openCell])
 
   // Count scheduled reminders per assignment (small N — one call each).
   useEffect(() => {
@@ -191,28 +231,39 @@ function ScheduleTab({ onToast }: { onToast: (m: string) => void }) {
     }
   }
 
-  async function assign(shiftId: string, date: Date, userId: string) {
-    if (!schedule) return
+  async function assign(shiftId: string, date: Date, userId: string, cellKey: string) {
+    if (!schedule || pendingCell) return
+    setPendingCell(cellKey)
+    setOpenCell(null)
     try {
       await apiClient.post(`/api/staff/schedule/${schedule.id}/assign`, {
         userId,
         shiftTemplateId: shiftId,
         productionDate: date.toISOString(),
       })
-      setOpenCell(null)
-      await load()
-    } catch {
-      onToast('Could not assign. Try again.')
+      // Background refresh so the grid stays put and the assignment simply
+      // appears in the slot.
+      await load({ silent: true })
+      onToast(`${nameFor(userId)} assigned`)
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not assign. Try again.')
+    } finally {
+      setPendingCell(null)
     }
   }
 
-  async function unassign(assignmentId: string) {
+  async function unassign(assignmentId: string, cellKey: string) {
+    if (pendingCell) return
+    setPendingCell(cellKey)
+    setOpenCell(null)
     try {
       await apiClient.delete(`/api/staff/assignments/${assignmentId}`)
-      setOpenCell(null)
-      await load()
-    } catch {
-      onToast('Could not remove assignment. Try again.')
+      await load({ silent: true })
+      onToast('Assignment removed')
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Could not remove assignment. Try again.')
+    } finally {
+      setPendingCell(null)
     }
   }
 
@@ -231,6 +282,11 @@ function ScheduleTab({ onToast }: { onToast: (m: string) => void }) {
     const cellKey = `${shift.id}|${date.toISOString()}`
     const assignment = assignmentFor(shift.id, date)
     const isOpen = openCell === cellKey
+    const isPending = pendingCell === cellKey
+    const mark = assignment ? availabilityMark(availabilityStatus(assignment.userId, date)) : null
+    // Only staff are assignable to a production shift (owners/admins manage the
+    // schedule rather than working it) — same filter as the availability strip.
+    const assignableStaff = team.filter((m) => m.role === 'STAFF')
 
     return (
       <div key={shift.id} className="rounded-xl border border-espresso/10 bg-white p-3">
@@ -241,69 +297,89 @@ function ScheduleTab({ onToast }: { onToast: (m: string) => void }) {
           </span>
         </div>
 
-        {assignment ? (
-          <>
-            <button
-              type="button"
-              disabled={!isAdmin}
-              onClick={() => setOpenCell(isOpen ? null : cellKey)}
-              className="mt-1.5 flex items-center gap-1.5 text-sm text-espresso disabled:cursor-default"
-            >
-              {nameFor(assignment.userId)}
-              <span className={availabilityMark(availabilityStatus(assignment.userId, date)).className}>
-                {availabilityMark(availabilityStatus(assignment.userId, date)).mark}
-              </span>
-            </button>
-            {(notifCounts[assignment.id] ?? 0) > 0 && (
-              <div className="mt-1 text-[10px] text-espresso/30">
-                🔔 {notifCounts[assignment.id]} reminder{notifCounts[assignment.id] === 1 ? '' : 's'} scheduled
-              </div>
-            )}
-          </>
-        ) : (
-          <div className="mt-1.5 text-sm text-espresso/30">— unassigned —</div>
-        )}
-
-        {isAdmin && (
-          <button
-            type="button"
-            onClick={() => setOpenCell(isOpen ? null : cellKey)}
-            className="mt-1 text-xs font-medium text-brick-oven hover:text-brick-oven/80"
-          >
-            assign
-          </button>
-        )}
-
-        {isOpen && isAdmin && (
-          <div className="mt-2 rounded-lg border border-espresso/10 bg-flour-white p-2">
-            {assignment && (
+        <div className="relative mt-2" data-assign-open={isOpen ? 'true' : undefined}>
+          {assignment ? (
+            <div className="flex items-center gap-1.5">
+              {/* The name chip reassigns; the × removes. */}
               <button
                 type="button"
-                onClick={() => unassign(assignment.id)}
-                className="mb-1 block w-full rounded px-2 py-1 text-left text-xs text-brick-oven hover:bg-brick-oven/5"
+                disabled={!isAdmin || isPending}
+                onClick={() => setOpenCell(isOpen ? null : cellKey)}
+                title={isAdmin ? 'Change who is assigned' : undefined}
+                className="flex min-h-9 flex-1 items-center gap-1.5 rounded-lg bg-warm-dough px-2.5 py-1.5 text-left text-sm text-espresso disabled:cursor-default disabled:opacity-60 enabled:hover:bg-warm-dough/70"
               >
-                Remove {nameFor(assignment.userId)}
+                <span className="truncate">{nameFor(assignment.userId)}</span>
+                {mark && <span className={`shrink-0 ${mark.className}`}>{mark.mark}</span>}
+                {isAdmin && <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 text-espresso/30" />}
               </button>
-            )}
-            {team.map((member) => {
-              const memberUnavailable = !!unavailFor(member.id)
-              return (
+              {isAdmin && (
                 <button
-                  key={member.id}
                   type="button"
-                  disabled={memberUnavailable}
-                  onClick={() => assign(shift.id, date, member.id)}
-                  className={`block w-full rounded px-2 py-1 text-left text-sm ${
-                    memberUnavailable
-                      ? 'cursor-not-allowed text-espresso/30'
-                      : 'text-espresso hover:bg-warm-dough'
-                  }`}
+                  disabled={isPending}
+                  onClick={() => unassign(assignment.id, cellKey)}
+                  aria-label={`Remove ${nameFor(assignment.userId)} from ${shift.name}`}
+                  title="Remove assignment"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-espresso/10 text-espresso/40 transition-colors enabled:hover:border-brick-oven/40 enabled:hover:text-brick-oven disabled:opacity-40"
                 >
-                  {member.name}
-                  {memberUnavailable && <span className="text-xs italic"> · unavailable</span>}
+                  <X className="h-4 w-4" />
                 </button>
-              )
-            })}
+              )}
+            </div>
+          ) : isAdmin ? (
+            <button
+              type="button"
+              disabled={isPending}
+              onClick={() => setOpenCell(isOpen ? null : cellKey)}
+              className="flex min-h-9 w-full items-center gap-1 rounded-lg border border-dashed border-espresso/25 px-2.5 py-1.5 text-sm text-espresso/50 transition-colors enabled:hover:border-brick-oven/50 enabled:hover:text-brick-oven disabled:opacity-60"
+            >
+              <Plus className="h-3.5 w-3.5 shrink-0" />
+              <span>{isPending ? 'Assigning…' : 'Assign staff'}</span>
+              <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0" />
+            </button>
+          ) : (
+            <div className="text-sm text-espresso/30">— unassigned —</div>
+          )}
+
+          {isOpen && isAdmin && (
+            <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-64 min-w-[10rem] overflow-y-auto rounded-lg border border-espresso/15 bg-white p-1 shadow-lg">
+              {assignableStaff.length === 0 ? (
+                <p className="px-2 py-1.5 text-xs text-espresso/40">No staff members yet</p>
+              ) : (
+                assignableStaff.map((member) => {
+                  const memberUnavailable = !!unavailFor(member.id)
+                  const isCurrent = assignment?.userId === member.id
+                  return (
+                    <button
+                      key={member.id}
+                      type="button"
+                      onClick={() => assign(shift.id, date, member.id, cellKey)}
+                      title={
+                        memberUnavailable
+                          ? `${member.name} is marked unavailable this week — assigning anyway is allowed`
+                          : undefined
+                      }
+                      className={`flex min-h-9 w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-sm hover:bg-warm-dough ${
+                        memberUnavailable ? 'text-espresso/40' : 'text-espresso'
+                      }`}
+                    >
+                      <span className="truncate">{member.name}</span>
+                      {/* Unavailable staff stay selectable — greyed and flagged,
+                          not blocked (a manager may still need to roster them). */}
+                      {memberUnavailable && (
+                        <span className="shrink-0 text-xs italic text-golden-crust">(unavailable)</span>
+                      )}
+                      {isCurrent && <Check className="ml-auto h-3.5 w-3.5 shrink-0 text-green-600" />}
+                    </button>
+                  )
+                })
+              )}
+            </div>
+          )}
+        </div>
+
+        {assignment && (notifCounts[assignment.id] ?? 0) > 0 && (
+          <div className="mt-1.5 text-[10px] text-espresso/30">
+            🔔 {notifCounts[assignment.id]} reminder{notifCounts[assignment.id] === 1 ? '' : 's'} scheduled
           </div>
         )}
       </div>

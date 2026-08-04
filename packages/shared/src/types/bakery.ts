@@ -617,6 +617,16 @@ export interface TeamMember {
   isActive: boolean
 }
 
+// Response of POST /api/auth/invite: the created member plus the generated
+// temporary password, so the owner can pass the credentials on directly (over
+// WhatsApp). Email delivery stays best-effort — Resend's test sender only
+// reaches the account's own verified address — and `emailDelivered` reports
+// whether the invite email actually went out.
+export interface InvitedUserResult extends TeamMember {
+  temporaryPassword: string
+  emailDelivered: boolean
+}
+
 export type ScheduleStatus = 'DRAFT' | 'SENT' | 'CONFIRMED' | 'COMPLETED'
 export type AvailabilityStatus = 'PENDING' | 'AVAILABLE' | 'UNAVAILABLE'
 export type AssignmentStatus = 'ASSIGNED' | 'CONFIRMED' | 'COMPLETED' | 'CANCELLED'

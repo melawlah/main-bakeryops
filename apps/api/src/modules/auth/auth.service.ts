@@ -226,10 +226,14 @@ function listTeam(bakeryId: string) {
     .then((users) => users.map(toTeamMember))
 }
 
-// Creates a user with a random temporary password and emails them their
-// credentials. The temp password is only ever sent by email — never
-// returned to the caller or logged. First-login password change is
-// prompted in the email (enforcement is a separate, still-open TODO).
+// Creates a user with a random temporary password, emails them their
+// credentials, and returns that password to the caller so the (owner-only)
+// Settings UI can display it for hand-off over WhatsApp. Email delivery is
+// best-effort — Resend's current test sender only reaches the account's own
+// verified address — so the owner has to be able to read the credentials off
+// the screen regardless of whether the email lands. The password is still
+// never logged. First-login password change is prompted in the email
+// (enforcement is a separate, still-open TODO).
 async function inviteUser(bakeryId: string, inviterName: string, data: InviteUserDTO) {
   const existing = await prisma.user.findUnique({ where: { email: data.email } })
   if (existing) {
@@ -253,6 +257,7 @@ async function inviteUser(bakeryId: string, inviterName: string, data: InviteUse
   })
 
   const appUrl = process.env.APP_URL ?? 'http://localhost:5174'
+  let emailDelivered = false
   try {
     await resend.emails.send({
       from: RESEND_FROM_EMAIL,
@@ -260,13 +265,14 @@ async function inviteUser(bakeryId: string, inviterName: string, data: InviteUse
       subject: "You've been invited to Wazobia Bakery on BakeryOps",
       text: `Hi ${data.name},\n\n${inviterName} has added you to Wazobia Bakery on BakeryOps.\n\nYour login details:\nEmail: ${data.email}\nTemporary password: ${tempPassword}\n\nSign in at: ${appUrl}/login\n\nPlease change your password after your first login.`,
     })
+    emailDelivered = true
   } catch (err) {
-    // Surface send failures for visibility, but the user was created — the
-    // owner can trigger a password reset if the email didn't arrive.
+    // Surface send failures for visibility, but the user was created and the
+    // caller still gets the temp password to pass on by hand.
     console.error('[auth.service:inviteUser] email send failed', err)
   }
 
-  return toTeamMember(user)
+  return { ...toTeamMember(user), temporaryPassword: tempPassword, emailDelivered }
 }
 
 async function deactivateUser(userId: string, bakeryId: string, requestingUserId: string) {

@@ -64,6 +64,7 @@ export type {
   UpdateUserRoleDTO,
   MixIngredientUpdate,
   TeamMember,
+  InvitedUserResult,
   ScheduleStatus,
   AvailabilityStatus,
   AssignmentStatus,

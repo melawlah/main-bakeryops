@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { MoreHorizontal } from 'lucide-react'
 import type {
   BakeryProfile,
+  InvitedUserResult,
   MixIngredient,
   OperatingCostCategory,
   PayrollExportRecord,
@@ -19,6 +20,7 @@ import AppLayout from '../../components/layout/AppLayout'
 import Toast from '../../components/ui/Toast'
 import ProductEditDrawer from '../../components/settings/ProductEditDrawer'
 import InviteUserDrawer from '../../components/settings/InviteUserDrawer'
+import InviteCredentialsModal from '../../components/settings/InviteCredentialsModal'
 import ShiftTemplateDrawer from '../../components/settings/ShiftTemplateDrawer'
 import AddToRecipeDrawer from '../../components/settings/AddToRecipeDrawer'
 import RecurringCostDrawer from '../../components/settings/RecurringCostDrawer'
@@ -460,6 +462,12 @@ function TeamTab({ onToast }: { onToast: (m: string) => void }) {
   const [waInput, setWaInput] = useState('')
   const [confirmDeactivate, setConfirmDeactivate] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // Set once an invite succeeds — drives the credentials modal.
+  const [invited, setInvited] = useState<InvitedUserResult | null>(null)
+  // Where the invitee should sign in. window.location.origin is the app the
+  // owner is already using, so it is correct in dev and in production without
+  // another env var.
+  const loginUrl = `${window.location.origin}/login`
 
   async function load() {
     const list = await apiClient.get<TeamMember[]>('/api/auth/users')
@@ -735,12 +743,16 @@ function TeamTab({ onToast }: { onToast: (m: string) => void }) {
       <InviteUserDrawer
         open={inviteOpen}
         onClose={() => setInviteOpen(false)}
-        onInvited={(message) => {
+        onInvited={(result) => {
           setInviteOpen(false)
           load()
-          onToast(message)
+          // Show the credentials rather than a toast — the owner needs to read
+          // the temporary password off the screen to pass it on.
+          setInvited(result)
         }}
       />
+
+      <InviteCredentialsModal result={invited} loginUrl={loginUrl} onClose={() => setInvited(null)} />
     </div>
   )
 }

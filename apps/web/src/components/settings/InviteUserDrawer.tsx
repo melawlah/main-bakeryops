@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react'
-import type { PortalVariant, TeamMember, UserRole } from '@bakeryops/shared'
+import type { InvitedUserResult, PortalVariant, UserRole } from '@bakeryops/shared'
 import { apiClient } from '../../lib/api'
 
 interface InviteUserDrawerProps {
   open: boolean
   onClose: () => void
-  onInvited: (message: string) => void
+  // Receives the created member plus their temporary password, so the parent
+  // can show the credentials for hand-off — email delivery is best-effort.
+  onInvited: (result: InvitedUserResult) => void
 }
 
 const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
@@ -57,14 +59,14 @@ function InviteUserDrawer({ open, onClose, onInvited }: InviteUserDrawerProps) {
 
     setIsSubmitting(true)
     try {
-      await apiClient.post<TeamMember>('/api/auth/invite', {
+      const result = await apiClient.post<InvitedUserResult>('/api/auth/invite', {
         name: name.trim(),
         email: email.trim().toLowerCase(),
         role,
         portalVariant,
         whatsappNumber: whatsappNumber.trim() || undefined,
       })
-      onInvited('Invite sent')
+      onInvited(result)
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Something went wrong. Try again.')
     } finally {

@@ -8,6 +8,122 @@ every decision made, every `TODO:` left in the code, and what to tackle
 next. It's updated at the end of each work session rather than kept
 per-session, so treat it as the current source of truth, not a changelog.
 
+## 2026-08-04 session (part 23): real staff accounts in production, schedule-assignment UX fix, invite credentials shown in the UI
+
+Three things: (1) created the **five real staff accounts** in the **production**
+database and deleted the four seeded placeholders; (2) found and fixed why
+assigning a staff member to a shift "wasn't responding" — the bugs were entirely
+in `ScheduleTab.tsx`, the API was correct throughout; (3) `POST /api/auth/invite`
+now returns the **temporary password** and the Settings Team tab shows it in a
+modal with a one-tap WhatsApp-ready copy, because Resend's test sender can't
+deliver to arbitrary addresses.
+
+### Production staff accounts (task 1)
+- **Railway CLI is not installed here**, but `apps/api/.env` carries the Railway
+  Postgres public-proxy URL as a **commented** second `DATABASE_URL`
+  (`reseau.proxy.rlwy.net`). Ran the work against that by passing
+  `DATABASE_URL=…` explicitly on the command line — same end result as a Railway
+  shell, no dashboard needed. **The active (uncommented) `DATABASE_URL` is still
+  localhost**, so ordinary dev work is untouched.
+- New committed script **`apps/api/scripts/create-staff.ts`** (idempotent, and
+  supports `--dry-run`, which was run first). Created Franklin
+  (franklin.forson@gmail.com), Farida (fareedahokejimi@gmail.com), Kosi
+  (onyiukekosiso@gmail.com), Precious (podusole@gmail.com) and Jade
+  (dinyojade@gmail.com) — all `STAFF` / `wholesale` / active, bcrypt cost 12
+  (matching `BCRYPT_ROUNDS`), password `WazobiaTest2026!`.
+- Deleted the four `<name>@wazobiabakery.com` placeholders. **Because no model
+  has a real FK to `User`** (every `userId` is a plain string — see the schema
+  notes below), deleting a user does not cascade, so the script also deletes
+  that user's own `StaffAssignment` / `StaffUnavailability` /
+  `AvailabilityRequest` / `ClockEvent` rows. Without that, the 1 assignment + 1
+  unavailability those placeholders owned would have become orphans pointing at
+  a non-existent user and rendered as broken schedule slots.
+- **Verified**: all 5 rows present with the right role/variant/bakery; 0
+  placeholders left; 0 orphaned scheduling rows; `bcrypt.compare` accepts the
+  real password and rejects a wrong one for all five; and a **live login against
+  the deployed API** (`main-bakeryops-production.up.railway.app`) returns 200 +
+  token for Franklin while the deleted placeholder returns **401**.
+- Left alone deliberately: `lawlahsweets@gmail.com` ("Funmi", STAFF) — a real
+  address, not one of the placeholders in the brief.
+- **Found, not fixed** (needs the Railway dashboard): the deployed API reports
+  `"environment":"development"` on `/health`, i.e. **`NODE_ENV` is not set to
+  `production` on Railway**. Consequence: the part-20 CORS hardening never
+  engages, so the localhost dev origins stay allow-listed in production. Set
+  `NODE_ENV=production` in the Railway service variables.
+
+### Schedule assignment UX (task 2) — the API was never broken
+Exercised the whole flow against a local API with Redis up: `POST
+/schedule/:id/assign` → **201**, three `ShiftNotificationJob` rows +
+3 BullMQ delayed jobs at exactly 30-min-before-start / 15-min-before-end /
+at-end; `GET /schedule` returns the assignment; `DELETE /assignments/:id` →
+**204**, all three flipped to `cancelled` and removed from Redis.
+`assignShift` **already** calls `shiftNotificationsService.scheduleForAssignment`
+(part 16) — **no backend change was needed**. Production showing 0 notification
+jobs for 2 assignments is correct, not a bug: both were for a past week and
+`scheduleForAssignment` skips any reminder whose time has already passed.
+
+The real defects, all in `ScheduleTab.tsx`:
+1. **Unavailable staff were `disabled` in the picker** — clicking them did
+   literally nothing. The brief wants them greyed + flagged but **still
+   assignable**, and the API never blocked them. Now selectable, greyed, with an
+   `(unavailable)` label and an explanatory `title`.
+2. **`load()` flipped `isLoading`, so every assign blanked the entire grid** to
+   the skeleton and **`setDayIdx(0)` threw the mobile pager back to day 1** — on
+   a phone, assigning someone on day 2 looked exactly like nothing happening.
+   `load({ silent: true })` now refetches in place, and the pager resets only
+   when the week actually changes.
+3. **The affordance was a tiny lowercase `assign` text link** that didn't read
+   as a control. Now a full-width dashed `+ Assign staff ⌄` button on empty
+   slots; an assigned slot is a `[Name ✓ ⌄]` chip (reassign) plus a separate
+   **`[×]`** button (remove), per the brief — removal was previously buried
+   inside the dropdown.
+4. **The picker listed owners/admins too** (`team.map` unfiltered). Now filtered
+   to `role === 'STAFF'`, matching the availability strip.
+5. No dismissal, no double-submit guard, silent success. Added outside-click +
+   Escape close, a per-slot in-flight lock (`pendingCell`) that shows
+   "Assigning…", and success toasts.
+
+**Outside-click needed care**: every slot renders **twice** (the desktop column
+grid and the mobile pager are both always in the DOM, one hidden by CSS), so a
+single `ref` binds to whichever copy rendered last — a click on the *visible*
+dropdown would count as "outside" and close it on `mousedown` before the click
+landed, which would have **reintroduced the exact bug being fixed**. "Inside" is
+therefore matched by `closest('[data-assign-open="true"]')`, which either copy
+satisfies.
+
+### Invite shows credentials (task 3)
+- `inviteUser` now returns `{ …TeamMember, temporaryPassword, emailDelivered }`
+  (new shared type **`InvitedUserResult`**); the route already passed its result
+  straight through, so it needed no change. The email still sends via Resend
+  first and `emailDelivered` reports whether it actually went out. The password
+  is **still never logged** — but it *is* now returned to the caller, reversing
+  the part-8 "never returned" rule. That's a deliberate, owner-only
+  (`requireOwner`) weakening: with the current `onboarding@resend.dev` sender,
+  mail only reaches the Resend account's own verified address, so an owner
+  inviting a staff member had no way to learn the password at all.
+- New `components/settings/InviteCredentialsModal.tsx`: shows Login URL / Email /
+  Password, plus **Copy login details** producing the brief's WhatsApp message
+  verbatim, and Done. `InviteUserDrawer.onInvited` now hands the whole result up
+  instead of a toast string. Login URL is `window.location.origin + '/login'` —
+  correct in dev and production with no extra env var.
+- **Verified**: invite → **201** returning a 16-char `temporaryPassword` and
+  `emailDelivered: true`; **that password then logs in successfully** (200 +
+  token); a duplicate invite still **409**s. Test user deleted afterwards.
+
+### Verified / not verified
+- All three workspaces `tsc --noEmit` clean; `build:api` and `build:web` both
+  succeed (PWA emitted, 30 precache entries; the ~768 kB chunk warning is the
+  known pre-existing one).
+- **The Chrome extension is still disconnected**, so — as in parts 8–22 — the
+  schedule and modal changes are typecheck/build-clean and their API paths are
+  curl-verified, but **the UI was not eyeballed**. The three UX fixes above are
+  reasoned from the code, not observed in a browser; item 4 of "what to tackle
+  next" still stands.
+- Local dev DB **reseeded to pristine** at the end (0 schedules / assignments /
+  notification jobs / unavailability, 6 users) and the leftover
+  `bull:shift-notifications:*` keys cleared from Redis (a reseed never touches
+  Redis).
+
 ## 2026-07-21 session (part 22): reverse the Packing page — staff use Orders instead
 
 Undid part 21's separate staff **Packing** page. Staff now access the real
@@ -2165,7 +2281,14 @@ but is no longer imported by `App.tsx`.)
   "Order" number field, not drag-and-drop (brief's allowed escape hatch).
   `PATCH /api/sops/reorder` exists and works, ready for a drag UI later.
 - `src/components/staff/ScheduleTab.tsx` — mobile is a one-day-at-a-time
-  pager (prev/next day buttons), not a swipe gesture.
+  pager (prev/next day buttons), not a swipe gesture. Every slot renders
+  **twice** (desktop grid + mobile pager, one hidden by CSS), so anything
+  keying off a single DOM node must tolerate duplicates — the assign
+  dropdown's outside-click check matches
+  `closest('[data-assign-open="true"]')` rather than a ref for exactly this
+  reason (part 23). Unavailable staff are **greyed but still assignable**
+  (deliberate — a manager may need to roster them anyway); the picker is
+  filtered to `role === 'STAFF'`.
 - `src/components/staff/TimesheetsTab.tsx` — CSV export is client-side;
   `TODO:` connect to QuickBooks payroll export when that integration
   exists.
@@ -2179,6 +2302,12 @@ but is no longer imported by `App.tsx`.)
 - `src/modules/auth/auth.service.ts` — `logout()` is a documented no-op;
   invited users get an emailed temp password but there is still **no
   forced password change on first login** (same gap as the seed password).
+  As of **part 23** `inviteUser` also **returns** that temp password
+  (`InvitedUserResult.temporaryPassword` + `emailDelivered`) so the owner-only
+  Settings UI can display it for WhatsApp hand-off — Resend's test sender can't
+  reach arbitrary addresses. It is never logged, and the route is
+  `requireOwner`. Revisit once a verified sending domain makes email delivery
+  reliable, at which point the password need not leave the server.
 - `src/modules/production/production.service.ts` — the part-7 per-day
   premix machinery (`recordPremix`, `RecordPremixDTO`,
   `InsufficientPremixError`, the `startAnyway` flag, the
@@ -2460,6 +2589,13 @@ production-hardened server, ENVIRONMENT.md, and DEPLOY.md are committed; both
 apps build clean and typecheck. The remaining deploy work is **manual** (in the
 Railway/Vercel dashboards, per DEPLOY.md) plus:
 
+0. **Set `NODE_ENV=production` in the Railway service variables** — the deployed
+   API currently reports `"environment":"development"` on `/health` (found in
+   part 23), so the part-20 production CORS hardening never engages and the
+   localhost dev origins stay allow-listed in production. One dashboard change.
+   Also note the production DB is reachable locally via the **commented**
+   `DATABASE_URL` in `apps/api/.env` (Railway public proxy) — that's how part 23
+   created the real staff accounts without the Railway CLI.
 1. **Perform the actual deploy + first-owner bootstrap** — follow DEPLOY.md
    (Railway API first, then Vercel web, then reconcile `WEB_APP_ORIGIN` /
    `VITE_API_URL`). **Blocker for real use**: a fresh prod DB has no login (no
