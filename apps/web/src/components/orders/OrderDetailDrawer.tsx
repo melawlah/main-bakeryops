@@ -8,6 +8,21 @@ interface OrderDetailDrawerProps {
   order: Order | null
   onClose: () => void
   onStatusChanged: (message: string) => void
+  // Refresh the list behind the drawer without closing it — used after
+  // delivered quantities are saved, since the user stays in the order.
+  onOrderUpdated?: (message: string) => void
+}
+
+// One row of the delivered-quantity editor.
+interface DeliveryEdit {
+  orderItemId: string
+  name: string
+  ordered: number
+  delivered: number
+}
+
+function loaves(n: number): string {
+  return n === 1 ? 'loaf' : 'loaves'
 }
 
 function formatReceivedAt(date: Date): string {
@@ -21,19 +36,38 @@ function formatDate(value?: Date): string {
   return new Date(value).toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
 }
 
-function OrderDetailDrawer({ order, onClose, onStatusChanged }: OrderDetailDrawerProps) {
+function OrderDetailDrawer({ order, onClose, onStatusChanged, onOrderUpdated }: OrderDetailDrawerProps) {
   const [displayedOrder, setDisplayedOrder] = useState<Order | null>(null)
   const [isUpdating, setIsUpdating] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [qbConnected, setQbConnected] = useState(false)
   const [isCreatingInvoice, setIsCreatingInvoice] = useState(false)
   const [qbMessage, setQbMessage] = useState<string | null>(null)
+  const [showDeliveryEdit, setShowDeliveryEdit] = useState(false)
+  const [deliveryEdits, setDeliveryEdits] = useState<DeliveryEdit[]>([])
+  const [isSavingDelivered, setIsSavingDelivered] = useState(false)
+  const [deliveryError, setDeliveryError] = useState<string | null>(null)
+
+  // Seed the editor from the order: an item with nothing recorded yet defaults
+  // to its ordered quantity, so the common "everything arrived as ordered" case
+  // is a single Save.
+  function editsFromOrder(source: Order): DeliveryEdit[] {
+    return source.items.map((item) => ({
+      orderItemId: item.id,
+      name: item.name,
+      ordered: item.quantity,
+      delivered: item.deliveredQuantity ?? item.quantity,
+    }))
+  }
 
   useEffect(() => {
     if (order) {
       setDisplayedOrder(order)
       setActionError(null)
       setQbMessage(null)
+      setShowDeliveryEdit(false)
+      setDeliveryError(null)
+      setDeliveryEdits(editsFromOrder(order))
       // Connection status drives the invoice section's copy/enablement.
       apiClient
         .get<{ isConnected: boolean }>('/api/quickbooks/status')
@@ -82,6 +116,40 @@ function OrderDetailDrawer({ order, onClose, onStatusChanged }: OrderDetailDrawe
       setQbMessage(`Payment status updated: ${result.paymentStatus}`)
     } catch (err) {
       setQbMessage(err instanceof Error ? err.message : 'Failed to sync payment status')
+    }
+  }
+
+  function updateDeliveryEdit(orderItemId: string, delivered: number) {
+    setDeliveryEdits((prev) =>
+      prev.map((e) => (e.orderItemId === orderItemId ? { ...e, delivered } : e)),
+    )
+  }
+
+  async function handleSaveDelivered() {
+    if (!displayedOrder) return
+    const invalid = deliveryEdits.find((e) => !Number.isInteger(e.delivered) || e.delivered < 0)
+    if (invalid) {
+      setDeliveryError(`Delivered quantity for ${invalid.name} must be a whole number of 0 or more.`)
+      return
+    }
+    setIsSavingDelivered(true)
+    setDeliveryError(null)
+    try {
+      // The response is the updated order, so the drawer reflects the new
+      // quantities without a second round trip.
+      const updated = await apiClient.patch<Order>(`/api/orders/${displayedOrder.id}/delivered`, {
+        items: deliveryEdits.map((e) => ({ orderItemId: e.orderItemId, deliveredQuantity: e.delivered })),
+      })
+      setDisplayedOrder(updated)
+      setDeliveryEdits(editsFromOrder(updated))
+      setShowDeliveryEdit(false)
+      // Refresh the list behind us so the variance flag shows there too, but
+      // keep the drawer open on the order the user is looking at.
+      onOrderUpdated?.('Delivered quantities updated')
+    } catch (err) {
+      setDeliveryError(err instanceof Error ? err.message : 'Could not save delivered quantities. Try again.')
+    } finally {
+      setIsSavingDelivered(false)
     }
   }
 
@@ -158,22 +226,150 @@ function OrderDetailDrawer({ order, onClose, onStatusChanged }: OrderDetailDrawe
             </div>
 
             <div className="mt-6">
-              {displayedOrder.items.map((item) => (
-                <div key={item.id} className="flex items-center justify-between border-b border-espresso/10 py-2 text-sm">
-                  <div className="flex-1 text-espresso">{item.name}</div>
-                  <div className="w-12 text-center text-espresso/60">{item.quantity}</div>
-                  <div className="w-20 text-right text-espresso/60">
-                    {formatCurrency(item.unitPrice, displayedOrder.currency)}
+              {displayedOrder.items.map((item) => {
+                const delivered = item.deliveredQuantity
+                const hasDelivered = delivered !== undefined && delivered !== null
+                const variance = hasDelivered && delivered !== item.quantity
+                const billedQty = hasDelivered ? delivered : item.quantity
+                // Prices are absent entirely on STAFF responses (the API strips
+                // them), so render money only when it's actually present rather
+                // than duplicating the role check client-side.
+                const hasPricing = typeof item.unitPrice === 'number'
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-start justify-between gap-3 border-b border-espresso/10 py-3 text-sm"
+                  >
+                    <div className="flex-1">
+                      <p className="font-medium text-espresso">{item.name}</p>
+                      <p className="mt-0.5 text-xs text-espresso/50">
+                        Ordered: {item.quantity} {loaves(item.quantity)}
+                      </p>
+                      {hasDelivered && (
+                        <p
+                          className={`text-xs ${
+                            variance ? 'font-medium text-golden-crust' : 'text-espresso/50'
+                          }`}
+                        >
+                          Delivered: {delivered} {loaves(delivered)}
+                          {variance && (
+                            <span className="ml-1">
+                              ({delivered > item.quantity ? '+' : ''}
+                              {delivered - item.quantity})
+                            </span>
+                          )}
+                        </p>
+                      )}
+                    </div>
+                    {hasPricing && (
+                      <div className="shrink-0 text-right">
+                        <p className="font-medium text-espresso">
+                          {formatCurrency(billedQty * item.unitPrice, displayedOrder.currency)}
+                        </p>
+                        {variance && (
+                          <p className="text-xs text-espresso/40 line-through">
+                            {formatCurrency(item.totalPrice, displayedOrder.currency)}
+                          </p>
+                        )}
+                        <p className="text-xs text-espresso/40">
+                          {formatCurrency(item.unitPrice, displayedOrder.currency)} each
+                        </p>
+                      </div>
+                    )}
                   </div>
-                  <div className="w-20 text-right text-espresso">
-                    {formatCurrency(item.totalPrice, displayedOrder.currency)}
+                )
+              })}
+              {typeof displayedOrder.totalAmount === 'number' && (
+                <div className="flex items-start justify-between py-2 text-sm font-medium text-espresso">
+                  <div className="flex-1">
+                    {typeof displayedOrder.deliveredAmount === 'number' ? 'Total delivered' : 'Total'}
+                  </div>
+                  <div className="text-right">
+                    <div>
+                      {formatCurrency(
+                        displayedOrder.deliveredAmount ?? displayedOrder.totalAmount,
+                        displayedOrder.currency,
+                      )}
+                    </div>
+                    {typeof displayedOrder.deliveredAmount === 'number' &&
+                      displayedOrder.hasDeliveryVariance && (
+                        <div className="text-xs font-normal text-espresso/40 line-through">
+                          {formatCurrency(displayedOrder.totalAmount, displayedOrder.currency)}
+                        </div>
+                      )}
                   </div>
                 </div>
-              ))}
-              <div className="flex items-center justify-between py-2 text-sm font-medium text-espresso">
-                <div className="flex-1">Total</div>
-                <div>{formatCurrency(displayedOrder.totalAmount, displayedOrder.currency)}</div>
-              </div>
+              )}
+
+              {/* Delivered quantities — open to every role: whoever ran the
+                  delivery is usually the one who knows. Hidden once the order is
+                  invoiced, since changing it then would silently diverge from
+                  what the client was billed. The service accepts CONFIRMED and
+                  FULFILLED (the brief's prose says "after confirmed" while its
+                  button snippet said FULFILLED-only — the permissive reading
+                  matches the service). */}
+              {(displayedOrder.status === 'FULFILLED' || displayedOrder.status === 'CONFIRMED') &&
+                !displayedOrder.qbInvoiceId &&
+                !showDeliveryEdit && (
+                  <button
+                    type="button"
+                    onClick={() => setShowDeliveryEdit(true)}
+                    className="mt-4 min-h-12 w-full rounded-xl border border-espresso/20 px-4 text-sm font-medium text-espresso transition-colors hover:bg-warm-dough"
+                  >
+                    Update delivered quantities
+                  </button>
+                )}
+
+              {displayedOrder.qbInvoiceId && displayedOrder.hasDeliveryVariance && (
+                <p className="mt-2 text-center text-xs text-golden-crust">
+                  ⚠ Delivered quantities differ from the invoice — verify with the client
+                </p>
+              )}
+
+              {showDeliveryEdit && (
+                <div className="mt-4 rounded-xl bg-warm-dough p-4">
+                  <p className="mb-3 text-sm font-medium text-espresso">Update delivered quantities</p>
+                  {deliveryEdits.map((edit) => (
+                    <div key={edit.orderItemId} className="mb-3 flex items-center gap-3">
+                      <span className="flex-1 text-sm text-espresso">{edit.name}</span>
+                      <span className="shrink-0 text-xs text-espresso/40">ordered: {edit.ordered}</span>
+                      <input
+                        type="number"
+                        inputMode="numeric"
+                        value={edit.delivered}
+                        onChange={(e) => updateDeliveryEdit(edit.orderItemId, Number(e.target.value))}
+                        min={0}
+                        step={1}
+                        aria-label={`Delivered quantity for ${edit.name}`}
+                        className="w-20 shrink-0 rounded-lg border border-espresso/10 bg-white px-3 py-2 text-center text-sm text-espresso outline-none focus:border-brick-oven/50"
+                      />
+                    </div>
+                  ))}
+                  {deliveryError && <p className="mb-2 text-xs text-brick-oven">{deliveryError}</p>}
+                  <div className="mt-4 flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={handleSaveDelivered}
+                      disabled={isSavingDelivered}
+                      className="min-h-12 flex-1 rounded-lg bg-brick-oven px-4 text-sm font-medium text-white disabled:opacity-60"
+                    >
+                      {isSavingDelivered ? 'Saving...' : 'Save delivered quantities'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingDelivered}
+                      onClick={() => {
+                        setShowDeliveryEdit(false)
+                        setDeliveryError(null)
+                        setDeliveryEdits(editsFromOrder(displayedOrder))
+                      }}
+                      className="px-4 py-2 text-sm text-espresso/50 hover:text-espresso"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {displayedOrder.messageBody && (

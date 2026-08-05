@@ -8,6 +8,130 @@ every decision made, every `TODO:` left in the code, and what to tackle
 next. It's updated at the end of each work session rather than kept
 per-session, so treat it as the current source of truth, not a changelog.
 
+## 2026-08-05 session (part 24): schedule assignment renders from the POST response; delivered-vs-ordered quantities on orders
+
+Two things: (1) the schedule slot now fills in from the assign response instead
+of depending on a refetch, and the refetch itself no longer discards everything
+when one of its four requests fails; (2) a new **delivered quantity** layer on
+orders — what was ordered stays immutable, what was actually delivered is
+recorded afterwards, and **QuickBooks invoices the delivered figure**.
+
+### Schedule assignment: "saves but the UI doesn't update" (task 1)
+Root cause was **not** a commit race. `load()` fetched schedule + shifts + team +
+unavailability with a single **`Promise.all`**, so *one* rejected request (an
+expired token, a 429 from the global limiter, a dropped connection) threw away
+**all four** results — `schedule` was never updated, the just-saved assignment
+stayed invisible, and only a full reload fixed it. Worse, `load`'s internal catch
+toasted an error that `assign` then immediately overwrote with its success toast,
+so the UI claimed success while showing nothing.
+
+- `load` now uses **`Promise.allSettled`** and applies each result independently,
+  so a failure in one endpoint can't blank the schedule. On a `silent` refresh it
+  logs instead of toasting (the caller has already applied its own authoritative
+  result; a toast there would contradict the UI and clobber the caller's).
+- `assign` **renders from the POST response**: the created/updated assignment is
+  merged into `schedule.assignments` (replacing any existing row for that shift +
+  production date), so the name appears the moment the request resolves and can
+  never be left stale by a slow or failed background refetch. `unassign` removes
+  it from state the same way. The refetch that follows only reconciles secondary
+  data (availability marks, reminder counts).
+- The double-submit guard was `if (pendingCell) return` — any in-flight
+  assignment silently swallowed clicks on **every other** slot. Now scoped to
+  `pendingCell === cellKey`.
+- **Deliberately did not add the brief's `await new Promise(r => setTimeout(r,
+  300))` before refetching.** The POST doesn't resolve until Prisma has
+  committed, and an immediate `GET /schedule` verifiably returns the new
+  assignment (curl-checked in part 23 and again here) — so there is no commit
+  race to wait out. A sleep would slow every assignment while masking, not
+  fixing, a stale read. Rendering from the response removes the dependency
+  entirely.
+
+### Delivered vs ordered quantities (task 2)
+`OrderItem` gained `deliveredQuantity` / `deliveredTotal` / `deliveredAt` /
+`deliveredById`; `Order` gained `deliveredAmount` / `hasDeliveryVariance`.
+Migration **`20260805142400_add_delivered_quantity`** is purely additive (nullable
+columns + a defaulted boolean), so it applies to production on the next deploy
+via the existing `migrate deploy` start command. `deliveredById` is a plain
+string, not an FK — same loose-provenance convention as `StaffAssignment.userId`.
+
+- **`deliveredAmount: null` means "not recorded yet"**, which is deliberately
+  distinct from `0.00` ("nothing arrived"). The dashboard alert keys off exactly
+  that null.
+- `PATCH /api/orders/:id/delivered` (`requireAuth`, **all roles** — the person who
+  ran the delivery is usually the one who knows) → `updateDeliveredQuantities`.
+  Allowed on **CONFIRMED or FULFILLED** only; PENDING/CANCELLED → 400. The
+  brief's prose ("editable anytime after order is confirmed") conflicted with its
+  own button snippet (`status === 'FULFILLED'`); the permissive reading won and
+  the UI matches the service, same way part 7 reconciled `startAnyway`.
+- **Fixed a real bug in the brief's service code**: it summed `deliveredAmount`
+  over *only the submitted items*, so PATCHing a subset would understate the
+  invoice total. The rewrite recomputes across **every** item on the order
+  (submitted value → previously recorded value → ordered quantity), and writes
+  items + order totals in **one `$transaction`** so a half-applied update can
+  never feed a wrong figure to QuickBooks. Verified: patching one of two items
+  returned **669.5**, where the brief's version would have returned 152.
+- Unknown `orderItemId` is **rejected (400)**, not silently skipped as the brief
+  had it — skipping would report success having changed nothing.
+- **Security gap the brief missed**: `sanitizeOrderForStaff` had to be extended,
+  or the feature would have leaked money to STAFF. It now also strips
+  `deliveredAmount` and each item's `deliveredTotal`. `deliveredQuantity` and
+  `hasDeliveryVariance` are **kept** — they're counts/flags, not money, and staff
+  are the ones recording them.
+- **QuickBooks** (`createInvoice`) bills `item.deliveredQuantity ?? item.quantity`
+  and appends `(ordered: N)` to the line description when the two differ. Note the
+  invoice payload sends **no total** — QuickBooks derives `TotalAmt` from the line
+  amounts — so the brief's `invoiceTotal`/`deliveredAmount` variable had nothing
+  to assign to and was omitted; using delivered quantities per line is what makes
+  the invoice total correct.
+- **Order detail drawer**: items show `Ordered: N` and, once recorded,
+  `Delivered: M (±d)` in golden-crust on a variance, with the billed amount and
+  the original struck through. Money renders **only when present** rather than
+  behind a client-side role check — staff responses have no price fields at all,
+  so presence is the more robust test. "Update delivered quantities" opens an
+  inline editor seeded with the ordered quantities (so "all arrived" is one
+  Save); hidden once invoiced, replaced by a
+  "⚠ Delivered quantities differ from the invoice" warning. The brief's price
+  expression `(item.deliveredQuantity ?? item.quantity) * item.unitPrice.toFixed(2)`
+  multiplies a number by a **string** (→ NaN) — used `formatCurrency` instead.
+- New optional `onOrderUpdated` prop on the drawer refreshes the list **without
+  closing** (unlike `onStatusChanged`), since the user stays on the order.
+- Orders list shows a `⚠ variance` chip next to the status badge (both the
+  desktop row and the mobile two-line layout).
+- Dashboard: new `delivery_update_needed` alert (`DashboardAlertType` extended)
+  counting FULFILLED orders with `deliveredAmount IS NULL`, limited to the last
+  14 days so the queue doesn't grow forever over historical orders.
+
+### Verified
+- All three workspaces `tsc --noEmit` clean; `build:api` + `build:web` succeed
+  (PWA emitted, 30 precache entries; the ~768 kB chunk warning is pre-existing).
+- **Delivered quantities, end to end via curl**: ordered Agege 120 @4.50 +
+  Sardine 40 @4.00 (total 700) → delivered 115/40 gave `deliveredAmount` **677.5**
+  and `hasDeliveryVariance: true`, with per-item `deliveredTotal` 517.5/160 and
+  `deliveredAt`/`deliveredById` set; patching **only** Sardine→38 recomputed to
+  **669.5** (proving the cross-item sum); setting both back to exactly ordered
+  returned **700** and cleared the variance flag. Validation: negative,
+  fractional, empty-array and unknown-item-id all **400**; PENDING order **400**.
+- **STAFF sanitization**: a staff GET of the same order exposes **none** of
+  `totalAmount`/`deliveredAmount`/`customerContact`/`unitPrice`/`totalPrice`/
+  `deliveredTotal`/`currency`, while `quantity`, `deliveredQuantity` and
+  `hasDeliveryVariance` remain — and a staff PATCH of delivered quantities
+  **succeeds** (200) without leaking totals in the response.
+- **Dashboard alert**: read 3 with three fulfilled orders unrecorded; fulfilling a
+  fourth order that *already had* delivered quantities left it at **3** (proving
+  the `null` filter), and recording delivery on one dropped it to **2**.
+- QuickBooks still returns a graceful **400** ("QuickBooks not connected").
+- Local dev DB **reseeded to pristine** (0 delivered quantities, 0 variance
+  orders, 0 schedules/notification jobs) and the `bull:shift-notifications:*`
+  keys cleared from Redis.
+- **Not verified in a browser**: the Chrome extension is *still* disconnected, so
+  the schedule slot, the drawer's delivered/ordered rows, the inline editor and
+  the `⚠ variance` chip are typecheck/build-clean and their APIs are curl-proven,
+  but **were not eyeballed**. The **QuickBooks line-item change is verified by
+  code inspection only** — `createInvoice` throws `QuickBooksNotConnectedError`
+  before it ever builds the lines while creds are placeholders, so the delivered
+  quantity reaching a real Intuit invoice remains unproven until a sandbox app is
+  connected.
+
 ## 2026-08-04 session (part 23): real staff accounts in production, schedule-assignment UX fix, invite credentials shown in the UI
 
 Three things: (1) created the **five real staff accounts** in the **production**
@@ -2280,8 +2404,16 @@ but is no longer imported by `App.tsx`.)
 - `src/components/staff/SOPsTab.tsx` — SOP reordering is via the manual
   "Order" number field, not drag-and-drop (brief's allowed escape hatch).
   `PATCH /api/sops/reorder` exists and works, ready for a drag UI later.
-- `src/components/staff/ScheduleTab.tsx` — mobile is a one-day-at-a-time
-  pager (prev/next day buttons), not a swipe gesture. Every slot renders
+- `src/components/orders/OrderDetailDrawer.tsx` (part 24) — the delivered-quantity
+  editor is hidden once an order is invoiced (changing it then would silently
+  diverge from what the client was billed). Money is rendered on a
+  **presence** check rather than a role check, because STAFF responses omit the
+  price fields entirely. No per-item "reset to ordered" affordance; Cancel
+  restores the whole form.
+- `src/components/staff/ScheduleTab.tsx` — the slot is filled from the assign
+  **response**, not from the refetch that follows (part 24), and `load` uses
+  `Promise.allSettled` so one failing endpoint can't blank the grid. Mobile is a
+  one-day-at-a-time pager (prev/next day buttons), not a swipe gesture. Every slot renders
   **twice** (desktop grid + mobile pager, one hidden by CSS), so anything
   keying off a single DOM node must tolerate duplicates — the assign
   dropdown's outside-click check matches
@@ -2401,6 +2533,20 @@ but is no longer imported by `App.tsx`.)
 - `apps/web/src/main.tsx` — registers the Workbox SW via `registerSW`
   (`virtual:pwa-register`, part 17, `autoUpdate`); push handlers are in
   `public/sw-push.js`. PWA is complete (manifest + offline shell).
+- `src/modules/orders/orders.service.ts` (part 24) — `updateDeliveredQuantities`
+  recomputes `deliveredAmount`/`hasDeliveryVariance` across **all** items (not
+  just the submitted subset) inside one `$transaction`; an item with nothing
+  recorded counts as delivered-as-ordered. `sanitizeOrderForStaff` strips
+  `deliveredAmount` + item `deliveredTotal` (money) but keeps `deliveredQuantity`
+  + `hasDeliveryVariance`. **Any new money field added to Order/OrderItem must be
+  added to that sanitizer** or it leaks to STAFF.
+- `src/modules/quickbooks/quickbooks.service.ts` (part 24) — invoice lines now
+  bill `deliveredQuantity ?? quantity` and note `(ordered: N)` on a variance.
+  Unverified against real Intuit (creds are placeholders, so `createInvoice`
+  throws before building lines) — confirm the delivered figure on a real sandbox
+  invoice once connected. Re-invoicing after a delivered-quantity change is not
+  supported: the drawer hides the editor once `qbInvoiceId` exists and shows a
+  "verify with the client" warning instead.
 - `src/modules/quickbooks/quickbooks.service.ts` (part 15) — real API calls
   need a connected Intuit app; with placeholder creds `qbIsConnected` stays
   false so invoice/sync throw `QuickBooksNotConnectedError` (→ 400). TODOs:
@@ -2424,6 +2570,17 @@ but is no longer imported by `App.tsx`.)
   now `http://localhost:4000/api/quickbooks/callback` (part 15).
 
 ### Schema
+- **Delivered quantities (part 24)**: `OrderItem.deliveredQuantity` (Int?),
+  `deliveredTotal` (Float?), `deliveredAt` (DateTime?), `deliveredById` (String?,
+  **not** an FK); `Order.deliveredAmount` (Float?) + `hasDeliveryVariance`
+  (Boolean, default false). `deliveredAmount IS NULL` is the "not recorded yet"
+  marker the dashboard alert counts — semantically different from `0.00`. Ordered
+  `quantity`/`totalPrice` are never mutated, so the original order is always
+  recoverable. Migration `20260805142400_add_delivered_quantity` is additive
+  only. Remaining gaps: no audit trail of *successive* delivered-quantity edits
+  (only the latest `deliveredAt`/`deliveredById` survive — promote to a history
+  table if "who changed this and when" ever matters), and nothing recomputes
+  `deliveredAmount` if an order's items are ever edited after the fact.
 - **Shift notifications (part 16)**: `StaffUnavailability` (`@@unique([userId,
   weekOf])`, `source` manual|whatsapp) and `ShiftNotificationJob` (tracks each
   BullMQ delayed job by `bullJobId`; status scheduled|sent|failed|cancelled).

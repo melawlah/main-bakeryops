@@ -1,4 +1,10 @@
-import type { CreateOrderDTO, OrderChannel, OrderStatus, PortalVariant } from '@bakeryops/shared'
+import type {
+  CreateOrderDTO,
+  OrderChannel,
+  OrderStatus,
+  PortalVariant,
+  UpdateDeliveredQuantityDTO,
+} from '@bakeryops/shared'
 import { prisma } from '../../lib/prisma.js'
 import { getMostRecentMonday, getWeekEnd } from '../../lib/week.js'
 import { productsService } from '../products/products.service.js'
@@ -28,6 +34,14 @@ export class InvalidProductError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'InvalidProductError'
+  }
+}
+
+// A bad request against an otherwise valid order — mapped to a 400 by the route.
+export class OrderValidationError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'OrderValidationError'
   }
 }
 
@@ -61,14 +75,25 @@ type OrderWithRelations = Awaited<ReturnType<typeof prisma.order.findFirst>> & {
 // pack an order: client name, products, quantities, status. Fields set to
 // `undefined` are dropped from the JSON response entirely. Item pricing
 // (unitPrice/totalPrice/currency) is stripped too — "no financial information".
+//
+// `deliveredAmount` and each item's `deliveredTotal` are money and are stripped
+// as well. `deliveredQuantity` and `hasDeliveryVariance` are NOT — they're
+// counts/flags, and staff are the ones who record delivered quantities.
 function sanitizeOrderForStaff(order: OrderWithRelations) {
   return {
     ...order,
     totalAmount: undefined,
     customerContact: undefined,
+    deliveredAmount: undefined,
     client: order.client ? { id: order.client.id, name: order.client.name } : undefined,
     items: Array.isArray(order.items)
-      ? order.items.map((item) => ({ ...item, unitPrice: undefined, totalPrice: undefined, currency: undefined }))
+      ? order.items.map((item) => ({
+          ...item,
+          unitPrice: undefined,
+          totalPrice: undefined,
+          currency: undefined,
+          deliveredTotal: undefined,
+        }))
       : order.items,
   }
 }
@@ -217,6 +242,100 @@ async function updateStatus(id: string, bakeryId: string, status: OrderStatus) {
   return updated
 }
 
+// Record what was actually delivered. Open to every authenticated role — staff
+// are usually the ones who know — but only once the order is CONFIRMED or
+// FULFILLED (there is nothing to deliver against a PENDING or CANCELLED order).
+//
+// Only the items named in the payload are written, but `deliveredAmount` and
+// `hasDeliveryVariance` are recomputed across **every** item on the order. That
+// matters: summing only the submitted items would understate the invoice total
+// whenever a caller PATCHes a subset. An item that has never had a delivered
+// quantity recorded counts as delivered-as-ordered, so the amount stays a
+// usable invoice figure rather than dropping to zero for untouched lines.
+async function updateDeliveredQuantities(
+  orderId: string,
+  bakeryId: string,
+  userId: string,
+  data: UpdateDeliveredQuantityDTO,
+  userRole?: string,
+) {
+  const order = await prisma.order.findFirst({
+    where: { id: orderId, bakeryId, deletedAt: null },
+    include: { items: true },
+  })
+  if (!order) {
+    throw new OrderNotFoundError(orderId)
+  }
+
+  const status = order.status as OrderStatus
+  if (status !== 'CONFIRMED' && status !== 'FULFILLED') {
+    throw new OrderValidationError(
+      `Delivered quantities can only be recorded on a confirmed or fulfilled order (this one is ${status})`,
+    )
+  }
+
+  // Reject unknown item ids rather than skipping them — silently ignoring a
+  // bad id would report success while changing nothing.
+  const updates = new Map<string, number>()
+  for (const update of data.items) {
+    const item = order.items.find((i) => i.id === update.orderItemId)
+    if (!item) {
+      throw new OrderValidationError(`Order item ${update.orderItemId} is not part of this order`)
+    }
+    if (!Number.isInteger(update.deliveredQuantity) || update.deliveredQuantity < 0) {
+      throw new OrderValidationError(`Delivered quantity for ${item.name} must be a whole number of 0 or more`)
+    }
+    updates.set(update.orderItemId, update.deliveredQuantity)
+  }
+
+  const now = new Date()
+  let deliveredAmount = 0
+  let hasDeliveryVariance = false
+  const itemWrites = []
+
+  for (const item of order.items) {
+    const submitted = updates.get(item.id)
+    // Effective delivered quantity: what was just submitted, else what was
+    // recorded before, else assume the ordered quantity was delivered in full.
+    const effective = submitted ?? item.deliveredQuantity ?? item.quantity
+    deliveredAmount += effective * item.unitPrice
+    if (effective !== item.quantity) hasDeliveryVariance = true
+
+    if (submitted !== undefined) {
+      itemWrites.push(
+        prisma.orderItem.update({
+          where: { id: item.id },
+          data: {
+            deliveredQuantity: submitted,
+            deliveredTotal: submitted * item.unitPrice,
+            deliveredAt: now,
+            deliveredById: userId,
+          },
+        }),
+      )
+    }
+  }
+
+  // One transaction so the items and the order's rolled-up totals can never
+  // disagree — a half-applied update would feed a wrong invoice to QuickBooks.
+  await prisma.$transaction([
+    ...itemWrites,
+    prisma.order.update({
+      where: { id: orderId },
+      data: {
+        deliveredAmount: Math.round(deliveredAmount * 100) / 100,
+        hasDeliveryVariance,
+      },
+    }),
+  ])
+
+  const updated = await prisma.order.findUnique({ where: { id: orderId }, include: ORDER_INCLUDE })
+  if (userRole === 'STAFF') {
+    return sanitizeOrderForStaff(updated as unknown as OrderWithRelations)
+  }
+  return updated
+}
+
 async function deleteOrder(id: string, bakeryId: string) {
   const existing = await prisma.order.findFirst({ where: { id, bakeryId, deletedAt: null } })
   if (!existing) {
@@ -235,5 +354,6 @@ export const ordersService = {
   getByClient,
   create,
   updateStatus,
+  updateDeliveredQuantities,
   delete: deleteOrder,
 }

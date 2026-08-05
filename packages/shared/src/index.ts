@@ -14,6 +14,7 @@ export type {
   CreateOrderItemInput,
   CreateOrderDTO,
   UpdateOrderStatusDTO,
+  UpdateDeliveredQuantityDTO,
   CreateClientDTO,
   UpdateClientDTO,
   CreateProductPriceInput,

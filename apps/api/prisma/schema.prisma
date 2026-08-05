@@ -131,6 +131,13 @@ model Order {
   messageBody     String?
   totalAmount     Float
   currency        String      @default("GBP")
+  // Sum of the items' deliveredTotal, once delivered quantities are recorded.
+  // Null means "not yet recorded" (which is what the dashboard alert counts) —
+  // distinct from 0.00, which means nothing was actually delivered. This is the
+  // figure QuickBooks invoices against when present.
+  deliveredAmount     Float?
+  // True when any item's delivered quantity differs from what was ordered.
+  hasDeliveryVariance Boolean @default(false)
   // QuickBooks invoice link + payment status (unpaid | paid | partial).
   qbInvoiceId       String?
   qbInvoiceNumber   String?
@@ -150,9 +157,20 @@ model OrderItem {
   productId  String
   product    Product @relation(fields: [productId], references: [id])
   name       String
+  // What the customer asked for. Set at creation, never edited afterwards.
   quantity   Int
   unitPrice  Float
   totalPrice Float
+  // What was actually delivered. Null until someone records it after
+  // fulfilment; editable from then on. `deliveredTotal` is
+  // deliveredQuantity × unitPrice, denormalized so the invoice and the P&L
+  // never have to recompute it.
+  deliveredQuantity Int?
+  deliveredTotal    Float?
+  deliveredAt       DateTime?
+  // Plain string, not an FK to User — same loose-provenance convention as
+  // ProductionDay.premixRecordedById and StaffAssignment.userId.
+  deliveredById     String?
 }
 
 model Ingredient {

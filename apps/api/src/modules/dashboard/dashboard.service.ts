@@ -161,6 +161,30 @@ async function getAlerts(bakeryId: string): Promise<DashboardAlertsResult> {
     })
   }
 
+  // Orders that were fulfilled but whose delivered quantities were never
+  // recorded. `deliveredAmount: null` is the "not yet recorded" marker (0 means
+  // nothing was delivered, which IS a recorded answer). Limited to the last two
+  // weeks so the queue reflects work still worth chasing rather than growing
+  // forever over historical orders.
+  const DELIVERY_ALERT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000
+  const needsDeliveryUpdate = await prisma.order.count({
+    where: {
+      bakeryId,
+      deletedAt: null,
+      status: 'FULFILLED',
+      deliveredAmount: null,
+      updatedAt: { gte: new Date(Date.now() - DELIVERY_ALERT_WINDOW_MS) },
+    },
+  })
+  if (needsDeliveryUpdate > 0) {
+    alerts.push({
+      type: 'delivery_update_needed',
+      message: `${needsDeliveryUpdate} fulfilled order${needsDeliveryUpdate === 1 ? '' : 's'} need delivered quantities entered`,
+      count: needsDeliveryUpdate,
+      severity: 'warning',
+    })
+  }
+
   const { lowStockItems } = await inventoryService.getAll(bakeryId)
   const lowStockAlerts: DashboardAlert[] = lowStockItems.map((item) => {
     const ing = item.ingredient

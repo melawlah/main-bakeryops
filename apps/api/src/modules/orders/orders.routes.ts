@@ -1,10 +1,17 @@
 import { Router, type NextFunction, type Request, type Response } from 'express'
-import type { CreateOrderDTO, OrderChannel, OrderStatus, PortalVariant } from '@bakeryops/shared'
+import type {
+  CreateOrderDTO,
+  OrderChannel,
+  OrderStatus,
+  PortalVariant,
+  UpdateDeliveredQuantityDTO,
+} from '@bakeryops/shared'
 import {
   IllegalStatusTransitionError,
   InvalidClientError,
   InvalidProductError,
   OrderNotFoundError,
+  OrderValidationError,
   ordersService,
 } from './orders.service.js'
 
@@ -200,6 +207,52 @@ ordersRouter.patch('/:id/status', async (req: Request, res: Response, next: Next
     }
     if (err instanceof IllegalStatusTransitionError) {
       return res.status(422).json({ error: err.message })
+    }
+    next(err)
+  }
+})
+
+// PATCH /api/orders/:id/delivered — record what was actually delivered.
+// Open to every authenticated role (staff included): the person who ran the
+// delivery is usually the one who knows. Responses are still sanitized for
+// STAFF, so the delivered *totals* never reach them — only the quantities.
+ordersRouter.patch('/:id/delivered', async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>
+    if (!Array.isArray(body.items) || body.items.length === 0) {
+      return res.status(400).json({
+        errors: [{ field: 'items', message: 'Must be a non-empty array of { orderItemId, deliveredQuantity }' }],
+      })
+    }
+
+    const items: UpdateDeliveredQuantityDTO['items'] = []
+    for (const raw of body.items as unknown[]) {
+      const entry = (raw ?? {}) as Record<string, unknown>
+      if (typeof entry.orderItemId !== 'string' || entry.orderItemId.length === 0) {
+        return res.status(400).json({ errors: [{ field: 'items.orderItemId', message: 'Required' }] })
+      }
+      if (typeof entry.deliveredQuantity !== 'number' || !Number.isInteger(entry.deliveredQuantity) || entry.deliveredQuantity < 0) {
+        return res.status(400).json({
+          errors: [{ field: 'items.deliveredQuantity', message: 'Must be a whole number of 0 or more' }],
+        })
+      }
+      items.push({ orderItemId: entry.orderItemId, deliveredQuantity: entry.deliveredQuantity })
+    }
+
+    const order = await ordersService.updateDeliveredQuantities(
+      req.params.id,
+      req.user!.bakeryId,
+      req.user!.userId,
+      { items },
+      req.user!.role,
+    )
+    res.json(order)
+  } catch (err) {
+    if (err instanceof OrderNotFoundError) {
+      return res.status(404).json({ error: err.message })
+    }
+    if (err instanceof OrderValidationError) {
+      return res.status(400).json({ error: err.message })
     }
     next(err)
   }

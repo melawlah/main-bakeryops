@@ -233,19 +233,29 @@ async function createInvoice(bakeryId: string, orderId: string) {
   const dueDate = new Date()
   dueDate.setDate(dueDate.getDate() + 30) // net 30
 
-  const lineItems = order.items.map((item, index) => ({
-    Id: String(index + 1),
-    LineNum: index + 1,
-    Amount: item.totalPrice,
-    DetailType: 'SalesItemLineDetail',
-    SalesItemLineDetail: {
-      // TODO: map to real QB item IDs when products are set up in QuickBooks.
-      ItemRef: { value: '1', name: 'Services' },
-      Qty: item.quantity,
-      UnitPrice: item.unitPrice,
-    },
-    Description: `${item.name} × ${item.quantity} @ $${item.unitPrice.toFixed(2)}`,
-  }))
+  // Invoice what was actually delivered when that has been recorded, otherwise
+  // what was ordered. A short-delivered order must not be billed at the ordered
+  // quantity. Where the two differ, the ordered figure is kept in the line
+  // description so the client can see why the invoice doesn't match their order.
+  const lineItems = order.items.map((item, index) => {
+    const quantity = item.deliveredQuantity ?? item.quantity
+    const variance = item.deliveredQuantity !== null && item.deliveredQuantity !== item.quantity
+    return {
+      Id: String(index + 1),
+      LineNum: index + 1,
+      Amount: Math.round(quantity * item.unitPrice * 100) / 100,
+      DetailType: 'SalesItemLineDetail',
+      SalesItemLineDetail: {
+        // TODO: map to real QB item IDs when products are set up in QuickBooks.
+        ItemRef: { value: '1', name: 'Services' },
+        Qty: quantity,
+        UnitPrice: item.unitPrice,
+      },
+      Description:
+        `${item.name} × ${quantity} @ $${item.unitPrice.toFixed(2)}` +
+        (variance ? ` (ordered: ${item.quantity})` : ''),
+    }
+  })
 
   const invoicePayload = {
     CustomerRef: { value: qbCustomerId },

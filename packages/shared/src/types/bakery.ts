@@ -78,9 +78,17 @@ export interface OrderItem {
   // present on API responses, absent on the shape used to build one.
   product?: Product
   name: string
+  // Ordered quantity — fixed at creation, never edited.
   quantity: number
   unitPrice: number
   totalPrice: number
+  // Actual delivered quantity, recorded after fulfilment. Undefined until
+  // someone enters it. `deliveredTotal` is deliveredQuantity × unitPrice and,
+  // like the other money fields, is stripped for STAFF responses.
+  deliveredQuantity?: number
+  deliveredTotal?: number
+  deliveredAt?: Date
+  deliveredById?: string
 }
 
 export interface Order {
@@ -97,6 +105,13 @@ export interface Order {
   messageBody?: string
   totalAmount: number
   currency: string
+  // Sum of the items' deliveredTotal once delivered quantities are recorded.
+  // Undefined means "not yet recorded" — distinct from 0, meaning nothing was
+  // delivered. Stripped for STAFF (it is a money field).
+  deliveredAmount?: number
+  // True when any item was delivered in a different quantity than ordered.
+  // Not a money field, so staff see it too.
+  hasDeliveryVariance?: boolean
   // QuickBooks invoice + payment status (present once invoiced).
   qbInvoiceId?: string
   qbInvoiceNumber?: string
@@ -140,6 +155,16 @@ export interface CreateOrderDTO {
 
 export interface UpdateOrderStatusDTO {
   status: OrderStatus
+}
+
+// Body of PATCH /api/orders/:id/delivered. Only the items being changed need
+// to be listed; any item omitted keeps whatever delivered quantity it already
+// had (see orders.service.updateDeliveredQuantities).
+export interface UpdateDeliveredQuantityDTO {
+  items: Array<{
+    orderItemId: string
+    deliveredQuantity: number
+  }>
 }
 
 export type CreateClientDTO = Omit<Client, 'id' | 'createdAt' | 'updatedAt'>
@@ -230,7 +255,7 @@ export interface DashboardProductionSummary {
   items: DashboardProductionItem[]
 }
 
-export type DashboardAlertType = 'review_required' | 'low_stock'
+export type DashboardAlertType = 'review_required' | 'low_stock' | 'delivery_update_needed'
 export type DashboardAlertSeverity = 'urgent' | 'warning'
 
 export interface DashboardAlert {

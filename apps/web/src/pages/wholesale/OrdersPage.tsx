@@ -52,6 +52,11 @@ function OrderRow({ order, onClick }: { order: Order; onClick: () => void }) {
         <div className="min-w-0 flex-1 truncate text-xs text-espresso/60">{productsSummary}</div>
         <div className="w-24 shrink-0 text-right text-sm font-medium text-espresso">{amount}</div>
         <span className={`shrink-0 rounded-full px-2 py-1 text-xs font-medium ${badge.className}`}>{badge.label}</span>
+        {order.hasDeliveryVariance && (
+          <span className="shrink-0 text-[10px] text-golden-crust" title="Delivered quantities differ from ordered">
+            ⚠ variance
+          </span>
+        )}
         <ChevronRight className="h-4 w-4 shrink-0 text-espresso/20" />
       </div>
 
@@ -65,7 +70,12 @@ function OrderRow({ order, onClick }: { order: Order; onClick: () => void }) {
               <div className="text-xs text-espresso/40">{receivedAt}</div>
             </div>
           </div>
-          <span className={`shrink-0 rounded-full px-2 py-1 text-xs font-medium ${badge.className}`}>{badge.label}</span>
+          <div className="flex shrink-0 flex-col items-end gap-0.5">
+            <span className={`rounded-full px-2 py-1 text-xs font-medium ${badge.className}`}>{badge.label}</span>
+            {order.hasDeliveryVariance && (
+              <span className="text-[10px] text-golden-crust">⚠ variance</span>
+            )}
+          </div>
         </div>
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0 flex-1 truncate text-xs text-espresso/60">{truncate(productsSummary, 60)}</div>
@@ -273,6 +283,13 @@ function OrdersPage() {
     setToastMessage(message)
   }
 
+  // Refresh the list but leave the drawer open — used when delivered quantities
+  // are saved and the user is still looking at that order.
+  function handleOrderUpdated(message: string) {
+    loadData()
+    setToastMessage(message)
+  }
+
   function handleMessageChanged(message: string) {
     setSelectedMessage(null)
     loadData()
@@ -426,6 +443,7 @@ function OrdersPage() {
         order={selectedOrder}
         onClose={() => setSelectedOrder(null)}
         onStatusChanged={handleStatusChanged}
+        onOrderUpdated={handleOrderUpdated}
       />
       <MessageDetailDrawer
         message={selectedMessage}

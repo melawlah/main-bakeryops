@@ -62,22 +62,36 @@ function ScheduleTab({ onToast }: { onToast: (m: string) => void }) {
   // of swapping it for the loading skeleton. Assigning someone used to blank
   // the whole grid and reset the mobile day pager, which read as "nothing
   // happened" — the assignment had in fact been saved.
+  //
+  // Each of the four requests is settled independently. With a single
+  // `Promise.all`, one failing request (an expired token, a 429 from the global
+  // limiter, a dropped connection) discarded *all four* results, so `schedule`
+  // was never updated and a freshly-saved assignment stayed invisible until a
+  // full page reload — exactly the "saves but the UI doesn't update" symptom.
+  // Now a failure in one endpoint leaves the others' data applied.
   const load = useCallback(
     async (opts?: { silent?: boolean }) => {
       if (!opts?.silent) setIsLoading(true)
       try {
-        const [sched, sh, tm, un] = await Promise.all([
+        const [sched, sh, tm, un] = await Promise.allSettled([
           apiClient.get<Schedule | null>(`/api/staff/schedule?weekOf=${weekIso}`),
           apiClient.get<ShiftTemplate[]>('/api/staff/shifts'),
           apiClient.get<TeamMemberWithClock[]>('/api/staff/team'),
           apiClient.get<StaffUnavailability[]>(`/api/staff/unavailability?weekOf=${weekIso}`),
         ])
-        setSchedule(sched)
-        setShifts(sh)
-        setTeam(tm)
-        setUnavail(un)
-      } catch {
-        onToast('Could not load the schedule. Try again.')
+        if (sched.status === 'fulfilled') setSchedule(sched.value)
+        if (sh.status === 'fulfilled') setShifts(sh.value)
+        if (tm.status === 'fulfilled') setTeam(tm.value)
+        if (un.status === 'fulfilled') setUnavail(un.value)
+
+        const failed = [sched, sh, tm, un].filter((r) => r.status === 'rejected')
+        if (failed.length > 0) {
+          console.error('[ScheduleTab] some schedule requests failed', failed)
+          // Stay quiet on a background refresh: the caller has already applied
+          // the authoritative result of its own mutation, so a toast here would
+          // contradict the UI (and would overwrite the caller's success toast).
+          if (!opts?.silent) onToast('Some schedule data could not be loaded. Try again.')
+        }
       } finally {
         if (!opts?.silent) setIsLoading(false)
       }
@@ -231,37 +245,66 @@ function ScheduleTab({ onToast }: { onToast: (m: string) => void }) {
     }
   }
 
+  // The POST returns the created/updated assignment, so the slot is filled in
+  // from that response rather than waiting on a refetch. The name therefore
+  // appears the moment the request resolves and cannot be left stale by a
+  // failed or slow background refresh. The refetch that follows only reconciles
+  // secondary data (availability marks, reminder counts).
+  //
+  // Deliberately no artificial delay before refetching: the POST does not
+  // resolve until Prisma has committed, and an immediate `GET /schedule`
+  // verifiably returns the new assignment — so a sleep would only make every
+  // assignment slower while hiding, rather than fixing, a stale read.
   async function assign(shiftId: string, date: Date, userId: string, cellKey: string) {
-    if (!schedule || pendingCell) return
+    if (!schedule || pendingCell === cellKey) return
     setPendingCell(cellKey)
     setOpenCell(null)
     try {
-      await apiClient.post(`/api/staff/schedule/${schedule.id}/assign`, {
-        userId,
-        shiftTemplateId: shiftId,
-        productionDate: date.toISOString(),
-      })
-      // Background refresh so the grid stays put and the assignment simply
-      // appears in the slot.
-      await load({ silent: true })
+      const created = await apiClient.post<StaffAssignment>(
+        `/api/staff/schedule/${schedule.id}/assign`,
+        { userId, shiftTemplateId: shiftId, productionDate: date.toISOString() },
+      )
+      // One assignment per (shift, production date): drop any existing one for
+      // this slot, then add the new row.
+      setSchedule((prev) =>
+        prev
+          ? {
+              ...prev,
+              assignments: [
+                ...prev.assignments.filter(
+                  (a) => !(a.shiftTemplateId === shiftId && sameDay(new Date(a.productionDate), date)),
+                ),
+                created,
+              ],
+            }
+          : prev,
+      )
       onToast(`${nameFor(userId)} assigned`)
+      await load({ silent: true })
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not assign. Try again.')
+      // Re-sync so the slot reflects what the server actually holds.
+      await load({ silent: true })
     } finally {
       setPendingCell(null)
     }
   }
 
   async function unassign(assignmentId: string, cellKey: string) {
-    if (pendingCell) return
+    if (pendingCell === cellKey) return
     setPendingCell(cellKey)
     setOpenCell(null)
     try {
       await apiClient.delete(`/api/staff/assignments/${assignmentId}`)
-      await load({ silent: true })
+      // Clear the slot immediately — same reasoning as assign.
+      setSchedule((prev) =>
+        prev ? { ...prev, assignments: prev.assignments.filter((a) => a.id !== assignmentId) } : prev,
+      )
       onToast('Assignment removed')
+      await load({ silent: true })
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Could not remove assignment. Try again.')
+      await load({ silent: true })
     } finally {
       setPendingCell(null)
     }
