@@ -1,4 +1,5 @@
 import { Router, type NextFunction, type Request, type Response } from 'express'
+import { requireOwner } from '../auth/auth.middleware.js'
 import type {
   CreateOrderDTO,
   OrderChannel,
@@ -12,6 +13,7 @@ import {
   InvalidProductError,
   OrderNotFoundError,
   OrderValidationError,
+  ReversalNotPermittedError,
   ordersService,
 } from './orders.service.js'
 
@@ -199,11 +201,32 @@ ordersRouter.patch('/:id/status', async (req: Request, res: Response, next: Next
       })
     }
 
-    const order = await ordersService.updateStatus(req.params.id, req.user!.bakeryId, status)
+    const { reversalReason } = (req.body ?? {}) as { reversalReason?: unknown }
+    if (reversalReason !== undefined && typeof reversalReason !== 'string') {
+      return res.status(400).json({
+        errors: [{ field: 'reversalReason', message: 'Must be a string when provided' }],
+      })
+    }
+
+    // The owner-only check for a FULFILLED → CONFIRMED reversal happens in the
+    // service, which is the only place that knows the *current* status —
+    // gating on the target status alone would also block the ordinary
+    // PENDING → CONFIRMED confirmation for admins and staff.
+    const order = await ordersService.updateStatus(req.params.id, req.user!.bakeryId, status, {
+      userId: req.user!.userId,
+      userRole: req.user!.role,
+      reversalReason,
+    })
     res.json(order)
   } catch (err) {
     if (err instanceof OrderNotFoundError) {
       return res.status(404).json({ error: err.message })
+    }
+    if (err instanceof ReversalNotPermittedError) {
+      return res.status(403).json({ error: err.message })
+    }
+    if (err instanceof OrderValidationError) {
+      return res.status(400).json({ error: err.message })
     }
     if (err instanceof IllegalStatusTransitionError) {
       return res.status(422).json({ error: err.message })
@@ -258,13 +281,18 @@ ordersRouter.patch('/:id/delivered', async (req: Request, res: Response, next: N
   }
 })
 
-ordersRouter.delete('/:id', async (req: Request, res: Response, next: NextFunction) => {
+// Owner-only. This was previously reachable by any authenticated user (the
+// /api/orders mount is only `requireAuth`), so staff could soft-delete orders.
+ordersRouter.delete('/:id', requireOwner, async (req: Request, res: Response, next: NextFunction) => {
   try {
     await ordersService.delete(req.params.id, req.user!.bakeryId)
     res.status(204).send()
   } catch (err) {
     if (err instanceof OrderNotFoundError) {
       return res.status(404).json({ error: err.message })
+    }
+    if (err instanceof OrderValidationError) {
+      return res.status(400).json({ error: err.message })
     }
     next(err)
   }

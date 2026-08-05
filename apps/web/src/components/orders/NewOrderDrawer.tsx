@@ -26,7 +26,11 @@ function emptyItemRow(): ItemRow {
 }
 
 function wholesalePrice(product: Product | undefined): { unitPrice: number; currency: string } {
-  const price = product?.prices.find((p) => p.variant === 'wholesale')
+  // `prices` is typed as required but is genuinely absent on STAFF responses
+  // (products.routes strips it), so this must not assume the array exists.
+  // Staff can't open this drawer at all — the trigger is owner/admin-only — but
+  // a missing array should degrade, not throw.
+  const price = product?.prices?.find((p) => p.variant === 'wholesale')
   return { unitPrice: price?.unitPrice ?? 0, currency: price?.currency ?? getDefaultCurrency('wholesale') }
 }
 

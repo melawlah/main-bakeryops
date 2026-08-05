@@ -7,6 +7,7 @@ import NewOrderDrawer from '../../components/orders/NewOrderDrawer'
 import OrderDetailDrawer from '../../components/orders/OrderDetailDrawer'
 import MessageDetailDrawer from '../../components/orders/MessageDetailDrawer'
 import Toast from '../../components/ui/Toast'
+import { useAuth } from '../../context/AuthContext'
 import { apiClient } from '../../lib/api'
 import { formatCurrency } from '../../utils/currency'
 import { CHANNEL_META, STATUS_BADGES } from '../../utils/orderMeta'
@@ -32,13 +33,23 @@ function formatReceivedAt(date: Date): string {
   return `${weekday} ${time}`
 }
 
-function OrderRow({ order, onClick }: { order: Order; onClick: () => void }) {
+function OrderRow({
+  order,
+  onClick,
+  showAmounts,
+}: {
+  order: Order
+  onClick: () => void
+  showAmounts: boolean
+}) {
   const ChannelIcon = CHANNEL_META[order.channel].icon
   const displayName = order.client?.name ?? order.customerName
   const productsSummary = order.items.map((item) => `${item.quantity} ${item.name}`).join(', ')
   const badge = STATUS_BADGES[order.status]
   const receivedAt = formatReceivedAt(new Date(order.createdAt))
-  const amount = formatCurrency(order.totalAmount, order.currency)
+  // Staff get no money at all: the amount is not formatted, not rendered, and
+  // its column isn't reserved. (The API also strips it — this is the UI half.)
+  const amount = showAmounts ? formatCurrency(order.deliveredAmount ?? order.totalAmount, order.currency) : null
 
   return (
     <button type="button" onClick={onClick} className="block w-full border-b border-espresso/10 py-4 text-left">
@@ -50,7 +61,9 @@ function OrderRow({ order, onClick }: { order: Order; onClick: () => void }) {
           <div className="text-xs text-espresso/40">{receivedAt}</div>
         </div>
         <div className="min-w-0 flex-1 truncate text-xs text-espresso/60">{productsSummary}</div>
-        <div className="w-24 shrink-0 text-right text-sm font-medium text-espresso">{amount}</div>
+        {amount !== null && (
+          <div className="w-24 shrink-0 text-right text-sm font-medium text-espresso">{amount}</div>
+        )}
         <span className={`shrink-0 rounded-full px-2 py-1 text-xs font-medium ${badge.className}`}>{badge.label}</span>
         {order.hasDeliveryVariance && (
           <span className="shrink-0 text-[10px] text-golden-crust" title="Delivered quantities differ from ordered">
@@ -79,7 +92,7 @@ function OrderRow({ order, onClick }: { order: Order; onClick: () => void }) {
         </div>
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0 flex-1 truncate text-xs text-espresso/60">{truncate(productsSummary, 60)}</div>
-          <div className="shrink-0 text-sm font-medium text-espresso">{amount}</div>
+          {amount !== null && <div className="shrink-0 text-sm font-medium text-espresso">{amount}</div>}
         </div>
       </div>
     </button>
@@ -144,6 +157,8 @@ function SkeletonRow() {
 function OrdersPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
+  // Gates every money surface on this page. Staff see quantities, never amounts.
+  const { isAdmin } = useAuth()
 
   const [orders, setOrders] = useState<Order[] | null>(null)
   // Unreviewed WhatsApp messages (status REVIEW_REQUIRED) — shown only in the
@@ -340,13 +355,19 @@ function OrdersPage() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setNewOrderOpen(true)}
-            className="min-h-12 shrink-0 rounded-lg bg-brick-oven px-4 py-2 text-sm font-medium text-white"
-          >
-            + New order
-          </button>
+          {/* Owner/admin only. Beyond hiding money, the drawer computes prices
+              client-side from /api/products (which is not role-sanitized) and
+              needs /api/clients, which 403s for staff — so for a staff user it
+              both leaked pricing and could not actually submit. */}
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setNewOrderOpen(true)}
+              className="min-h-12 shrink-0 rounded-lg bg-brick-oven px-4 py-2 text-sm font-medium text-white"
+            >
+              + New order
+            </button>
+          )}
         </div>
 
         {clientIdFilter && (
@@ -421,7 +442,12 @@ function OrdersPage() {
           ) : mergedItems ? (
             mergedItems.map((item) =>
               item.kind === 'order' ? (
-                <OrderRow key={`o-${item.order.id}`} order={item.order} onClick={() => setSelectedOrder(item.order)} />
+                <OrderRow
+                  key={`o-${item.order.id}`}
+                  order={item.order}
+                  onClick={() => setSelectedOrder(item.order)}
+                  showAmounts={isAdmin}
+                />
               ) : (
                 <MessageRow
                   key={`m-${item.message.id}`}
@@ -432,7 +458,7 @@ function OrdersPage() {
             )
           ) : (
             visibleOrders.map((order) => (
-              <OrderRow key={order.id} order={order} onClick={() => setSelectedOrder(order)} />
+              <OrderRow key={order.id} order={order} onClick={() => setSelectedOrder(order)} showAmounts={isAdmin} />
             ))
           )}
         </div>

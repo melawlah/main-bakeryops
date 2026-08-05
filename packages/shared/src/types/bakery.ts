@@ -112,6 +112,11 @@ export interface Order {
   // True when any item was delivered in a different quantity than ordered.
   // Not a money field, so staff see it too.
   hasDeliveryVariance?: boolean
+  // Set when an owner reversed a fulfilled order back to CONFIRMED. Only the
+  // most recent reversal is kept.
+  reversalReason?: string
+  reversalAt?: Date
+  reversalById?: string
   // QuickBooks invoice + payment status (present once invoiced).
   qbInvoiceId?: string
   qbInvoiceNumber?: string
@@ -155,6 +160,8 @@ export interface CreateOrderDTO {
 
 export interface UpdateOrderStatusDTO {
   status: OrderStatus
+  // Required only for the owner-only FULFILLED → CONFIRMED reversal.
+  reversalReason?: string
 }
 
 // Body of PATCH /api/orders/:id/delivered. Only the items being changed need

@@ -138,6 +138,12 @@ model Order {
   deliveredAmount     Float?
   // True when any item's delivered quantity differs from what was ordered.
   hasDeliveryVariance Boolean @default(false)
+  // Owner-only reversal of a fulfilled order back to CONFIRMED (e.g. the
+  // delivery was rejected and needs redoing). Only the most recent reversal is
+  // kept — there is no history table.
+  reversalReason    String?
+  reversalAt        DateTime?
+  reversalById      String?
   // QuickBooks invoice link + payment status (unpaid | paid | partial).
   qbInvoiceId       String?
   qbInvoiceNumber   String?

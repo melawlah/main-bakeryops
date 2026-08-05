@@ -45,13 +45,27 @@ export class OrderValidationError extends Error {
   }
 }
 
-// Whitelist, not a free-for-all: FULFILLED and CANCELLED are terminal —
-// neither has a legal next status, including transitioning to itself.
+// Reversing a fulfilled order is owner-only — mapped to a 403 by the route.
+export class ReversalNotPermittedError extends Error {
+  constructor() {
+    super('Only owners can reverse a fulfilled order')
+    this.name = 'ReversalNotPermittedError'
+  }
+}
+
+// Whitelist, not a free-for-all. CANCELLED is terminal. FULFILLED has exactly
+// one way out — back to CONFIRMED — and that reversal is **owner-only** and
+// requires a reason (see updateStatus).
 const ALLOWED_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   PENDING: ['CONFIRMED', 'CANCELLED'],
   CONFIRMED: ['FULFILLED', 'CANCELLED'],
-  FULFILLED: [],
+  FULFILLED: ['CONFIRMED'],
   CANCELLED: [],
+}
+
+// Is this particular status change the owner-only reversal?
+function isReversal(from: OrderStatus, to: OrderStatus): boolean {
+  return from === 'FULFILLED' && to === 'CONFIRMED'
 }
 
 const ORDER_INCLUDE = {
@@ -208,7 +222,20 @@ async function create(data: CreateOrderDTO) {
   })
 }
 
-async function updateStatus(id: string, bakeryId: string, status: OrderStatus) {
+// `userRole`/`userId`/`reversalReason` are only consulted for the FULFILLED →
+// CONFIRMED reversal; every other transition ignores them.
+//
+// Authorization for the reversal lives HERE rather than in the route because
+// only this function knows the order's current status. A route-level
+// `if (status === 'CONFIRMED' && role !== 'OWNER') 403` would also reject the
+// ordinary PENDING → CONFIRMED confirmation for admins and staff, breaking the
+// main order workflow — the target status alone can't tell the two apart.
+async function updateStatus(
+  id: string,
+  bakeryId: string,
+  status: OrderStatus,
+  options: { userId?: string; userRole?: string; reversalReason?: string } = {},
+) {
   const existing = await prisma.order.findFirst({ where: { id, bakeryId, deletedAt: null } })
   if (!existing) {
     throw new OrderNotFoundError(id)
@@ -219,9 +246,38 @@ async function updateStatus(id: string, bakeryId: string, status: OrderStatus) {
     throw new IllegalStatusTransitionError(currentStatus, status)
   }
 
+  const reversing = isReversal(currentStatus, status)
+  if (reversing) {
+    if (options.userRole !== 'OWNER') {
+      throw new ReversalNotPermittedError()
+    }
+    // Required server-side, not just in the UI: the reason is the only record
+    // of why a fulfilled order was reopened.
+    if (!options.reversalReason || options.reversalReason.trim().length === 0) {
+      throw new OrderValidationError('A reason is required to reverse a fulfilled order')
+    }
+  }
+
   const updated = await prisma.order.update({
     where: { id },
-    data: { status },
+    data: reversing
+      ? {
+          status,
+          reversalReason: options.reversalReason!.trim(),
+          reversalAt: new Date(),
+          reversalById: options.userId,
+          // Drop the QuickBooks link so a corrected invoice can be raised after
+          // re-fulfilment. NOTE: this only unlinks locally — any invoice already
+          // created in QuickBooks still exists there and must be voided or
+          // credited by hand. Delivered quantities are deliberately left intact
+          // (they're still editable while CONFIRMED) rather than discarded.
+          qbInvoiceId: null,
+          qbInvoiceNumber: null,
+          qbInvoiceSyncedAt: null,
+          qbPaymentStatus: null,
+          qbPaymentSyncedAt: null,
+        }
+      : { status },
     include: ORDER_INCLUDE,
   })
 
@@ -340,6 +396,17 @@ async function deleteOrder(id: string, bakeryId: string) {
   const existing = await prisma.order.findFirst({ where: { id, bakeryId, deletedAt: null } })
   if (!existing) {
     throw new OrderNotFoundError(id)
+  }
+
+  // An invoiced order has been billed to the client — deleting it would leave a
+  // live QuickBooks invoice with no order behind it. Enforced here as well as in
+  // the UI. (Reversing the order first clears the local invoice link, which does
+  // then permit deletion — the QuickBooks invoice itself still needs voiding by
+  // hand either way.)
+  if (existing.qbInvoiceId) {
+    throw new OrderValidationError(
+      'This order has a QuickBooks invoice and cannot be deleted — void the invoice in QuickBooks first',
+    )
   }
 
   return prisma.order.update({

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Order, OrderStatus } from '@bakeryops/shared'
+import { useAuth } from '../../context/AuthContext'
 import { apiClient } from '../../lib/api'
 import { formatCurrency } from '../../utils/currency'
 import { CHANNEL_META, STATUS_BADGES } from '../../utils/orderMeta'
@@ -37,6 +38,8 @@ function formatDate(value?: Date): string {
 }
 
 function OrderDetailDrawer({ order, onClose, onStatusChanged, onOrderUpdated }: OrderDetailDrawerProps) {
+  // isAdmin gates money; isOwner gates reversal/delete.
+  const { isAdmin, isOwner } = useAuth()
   const [displayedOrder, setDisplayedOrder] = useState<Order | null>(null)
   const [isUpdating, setIsUpdating] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -47,6 +50,14 @@ function OrderDetailDrawer({ order, onClose, onStatusChanged, onOrderUpdated }: 
   const [deliveryEdits, setDeliveryEdits] = useState<DeliveryEdit[]>([])
   const [isSavingDelivered, setIsSavingDelivered] = useState(false)
   const [deliveryError, setDeliveryError] = useState<string | null>(null)
+  const [showReversal, setShowReversal] = useState(false)
+  const [reversalReason, setReversalReason] = useState('')
+  const [isReversing, setIsReversing] = useState(false)
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const [isDeleting, setIsDeleting] = useState(false)
+  // Separate from actionError, which renders higher up next to the status
+  // buttons — a reversal/delete failure needs to appear in its own panel.
+  const [dangerError, setDangerError] = useState<string | null>(null)
 
   // Seed the editor from the order: an item with nothing recorded yet defaults
   // to its ordered quantity, so the common "everything arrived as ordered" case
@@ -68,6 +79,10 @@ function OrderDetailDrawer({ order, onClose, onStatusChanged, onOrderUpdated }: 
       setShowDeliveryEdit(false)
       setDeliveryError(null)
       setDeliveryEdits(editsFromOrder(order))
+      setShowReversal(false)
+      setReversalReason('')
+      setShowDeleteConfirm(false)
+      setDangerError(null)
       // Connection status drives the invoice section's copy/enablement.
       apiClient
         .get<{ isConnected: boolean }>('/api/quickbooks/status')
@@ -153,6 +168,44 @@ function OrderDetailDrawer({ order, onClose, onStatusChanged, onOrderUpdated }: 
     }
   }
 
+  // Reversal keeps the drawer open on the (now CONFIRMED) order so the owner can
+  // immediately correct delivered quantities or re-fulfil.
+  async function handleReversal() {
+    if (!displayedOrder || !reversalReason.trim()) return
+    setIsReversing(true)
+    setDangerError(null)
+    try {
+      const updated = await apiClient.patch<Order>(`/api/orders/${displayedOrder.id}/status`, {
+        status: 'CONFIRMED',
+        reversalReason: reversalReason.trim(),
+      })
+      setDisplayedOrder(updated)
+      setDeliveryEdits(editsFromOrder(updated))
+      setShowReversal(false)
+      setReversalReason('')
+      onOrderUpdated?.('Order reversed to confirmed')
+    } catch (err) {
+      setDangerError(err instanceof Error ? err.message : 'Could not reverse the order. Try again.')
+    } finally {
+      setIsReversing(false)
+    }
+  }
+
+  async function handleDelete() {
+    if (!displayedOrder) return
+    setIsDeleting(true)
+    setDangerError(null)
+    try {
+      await apiClient.delete(`/api/orders/${displayedOrder.id}`)
+      // Closes the drawer, refetches the list and toasts.
+      onStatusChanged('Order deleted')
+    } catch (err) {
+      setDangerError(err instanceof Error ? err.message : 'Could not delete the order. Try again.')
+    } finally {
+      setIsDeleting(false)
+    }
+  }
+
   async function updateStatus(status: OrderStatus, successMessage: string) {
     if (!displayedOrder) return
     setIsUpdating(true)
@@ -234,7 +287,7 @@ function OrderDetailDrawer({ order, onClose, onStatusChanged, onOrderUpdated }: 
                 // Prices are absent entirely on STAFF responses (the API strips
                 // them), so render money only when it's actually present rather
                 // than duplicating the role check client-side.
-                const hasPricing = typeof item.unitPrice === 'number'
+                const hasPricing = isAdmin && typeof item.unitPrice === 'number'
                 return (
                   <div
                     key={item.id}
@@ -279,7 +332,7 @@ function OrderDetailDrawer({ order, onClose, onStatusChanged, onOrderUpdated }: 
                   </div>
                 )
               })}
-              {typeof displayedOrder.totalAmount === 'number' && (
+              {isAdmin && typeof displayedOrder.totalAmount === 'number' && (
                 <div className="flex items-start justify-between py-2 text-sm font-medium text-espresso">
                   <div className="flex-1">
                     {typeof displayedOrder.deliveredAmount === 'number' ? 'Total delivered' : 'Total'}
@@ -422,8 +475,10 @@ function OrderDetailDrawer({ order, onClose, onStatusChanged, onOrderUpdated }: 
               </div>
             )}
 
-            {/* QuickBooks invoice — only for fulfilled orders. */}
-            {displayedOrder.status === 'FULFILLED' && (
+            {/* QuickBooks invoice — fulfilled orders, owner only. The whole
+                /api/quickbooks surface is requireOwner, and invoice number +
+                payment status are financial, so staff must not see this block. */}
+            {isOwner && displayedOrder.status === 'FULFILLED' && (
               <div className="mt-4 border-t border-espresso/10 pt-4">
                 <p className="mb-3 text-xs font-medium uppercase tracking-wider text-espresso/50">Invoice</p>
 
@@ -479,6 +534,119 @@ function OrderDetailDrawer({ order, onClose, onStatusChanged, onOrderUpdated }: 
                 {qbMessage && <p className="mt-2 text-xs text-espresso/60">{qbMessage}</p>}
               </div>
             )}
+
+            {/* A prior reversal, once one has happened. */}
+            {displayedOrder.reversalReason && (
+              <div className="mt-4 rounded-xl border border-golden-crust/30 bg-golden-crust/5 p-3">
+                <p className="text-xs font-medium text-golden-crust">
+                  Reversed from fulfilled{displayedOrder.reversalAt ? ` on ${formatDate(displayedOrder.reversalAt)}` : ''}
+                </p>
+                <p className="mt-1 text-xs text-espresso/60">{displayedOrder.reversalReason}</p>
+              </div>
+            )}
+
+            {/* Owner-only reversal of a fulfilled order. */}
+            {isOwner && displayedOrder.status === 'FULFILLED' && (
+              <div className="mt-4 border-t border-espresso/10 pt-4">
+                {!showReversal ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowReversal(true)
+                      setDangerError(null)
+                    }}
+                    className="text-xs text-espresso/40 transition-colors hover:text-espresso"
+                  >
+                    Reverse fulfillment
+                  </button>
+                ) : (
+                  <div className="rounded-xl bg-warm-dough p-4">
+                    <p className="mb-2 text-sm font-medium text-espresso">Reverse this order to Confirmed?</p>
+                    <p className="mb-3 text-xs text-espresso/50">
+                      This will allow the order to be re-fulfilled. Any existing QuickBooks invoice will need to be
+                      regenerated — and voided in QuickBooks by hand, since unlinking it here doesn't remove it there.
+                    </p>
+                    <textarea
+                      value={reversalReason}
+                      onChange={(e) => setReversalReason(e.target.value)}
+                      placeholder="Reason for reversal (e.g. delivery rejected, re-delivery needed)"
+                      rows={2}
+                      aria-label="Reason for reversal"
+                      className="mb-3 w-full resize-none rounded-lg border border-espresso/10 bg-white px-3 py-2 text-sm text-espresso outline-none focus:border-brick-oven/50"
+                    />
+                    {dangerError && <p className="mb-2 text-xs text-brick-oven">{dangerError}</p>}
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={handleReversal}
+                        disabled={!reversalReason.trim() || isReversing}
+                        className="min-h-12 flex-1 rounded-lg bg-brick-oven px-4 text-sm font-medium text-white disabled:opacity-50"
+                      >
+                        {isReversing ? 'Reversing...' : 'Yes, reverse order'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isReversing}
+                        onClick={() => {
+                          setShowReversal(false)
+                          setReversalReason('')
+                        }}
+                        className="px-4 py-2 text-sm text-espresso/50 hover:text-espresso"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Owner-only delete. Blocked while a QuickBooks invoice is linked —
+                the client has been billed, so the order can't just vanish. The
+                same rule is enforced in the service. */}
+            {isOwner && !displayedOrder.qbInvoiceId && (
+              <div className="mt-4 border-t border-espresso/10 pt-4">
+                {!showDeleteConfirm ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDeleteConfirm(true)
+                      setDangerError(null)
+                    }}
+                    className="text-xs text-espresso/40 transition-colors hover:text-brick-oven"
+                  >
+                    Delete order
+                  </button>
+                ) : (
+                  <div className="rounded-xl bg-warm-dough p-4">
+                    <p className="mb-1 text-sm font-medium text-espresso">Delete this order?</p>
+                    <p className="mb-3 text-xs text-espresso/50">
+                      It will be removed from every list and report. This can't be undone from the app.
+                    </p>
+                    {dangerError && <p className="mb-2 text-xs text-brick-oven">{dangerError}</p>}
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={handleDelete}
+                        disabled={isDeleting}
+                        className="min-h-12 flex-1 rounded-lg bg-brick-oven px-4 text-sm font-medium text-white disabled:opacity-50"
+                      >
+                        {isDeleting ? 'Deleting...' : 'Yes, delete order'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isDeleting}
+                        onClick={() => setShowDeleteConfirm(false)}
+                        className="px-4 py-2 text-sm text-espresso/50 hover:text-espresso"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
           </>
         )}
       </div>

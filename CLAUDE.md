@@ -8,6 +8,116 @@ every decision made, every `TODO:` left in the code, and what to tackle
 next. It's updated at the end of each work session rather than kept
 per-session, so treat it as the current source of truth, not a changelog.
 
+## 2026-08-05 session (part 25): staff see zero money; owner-only reversal of fulfilled orders; owner-only delete
+
+Three things: (1) closed **every** financial leak reachable by a STAFF user and
+made `formatCurrency` structurally incapable of printing `$NaN`; (2) FULFILLED →
+CONFIRMED reversal, owner-only, reason required, clearing the QuickBooks link;
+(3) built the owner-only delete order button (it did not exist) and **fixed a
+real hole**: `DELETE /api/orders/:id` had no owner guard at all.
+
+### Staff see zero money (task 1)
+The `$NaN` came from `OrdersPage`'s `OrderRow`, which called
+`formatCurrency(order.totalAmount, …)` unconditionally — but `totalAmount` is
+**absent** on STAFF responses (stripped by `sanitizeOrderForStaff` since part
+21), and `Intl.NumberFormat().format(undefined)` yields `"$NaN"`.
+
+- **`formatCurrency` now takes `number | undefined | null`** and returns an em
+  dash for undefined/null/NaN. Deliberately a *backstop*, not the mechanism: the
+  real fix is callers not rendering money they don't have. Unit-checked against
+  the shipped function — `undefined`/`null`/`NaN` → `—`, and `0` still formats as
+  `$0.00` (not swallowed as falsy).
+- `OrdersPage` gained `useAuth`; `OrderRow` takes `showAmounts` and for staff the
+  amount is **not formatted, not rendered, and its column not reserved**. The row
+  now prefers `deliveredAmount ?? totalAmount` so the list agrees with the drawer.
+- `OrderDetailDrawer` gained `isAdmin`/`isOwner`. Item pricing and the order total
+  are now gated on `isAdmin` **in addition to** the part-24 presence checks, and
+  the whole **Invoice** block is gated on `isOwner` — it exposed invoice number
+  and payment status to staff, and `/api/quickbooks/*` is `requireOwner` anyway
+  (so `qbConnected` was always false for them; the block was useless as well as
+  leaky).
+- **Two leaks the brief didn't mention, both real:**
+  1. **`+ New order` was shown to staff.** `NewOrderDrawer` computes prices
+     **client-side** from `/api/products` — which is only `requireAuth` — so a
+     staff user opening it saw full unit prices and an order total. Nothing in
+     the orders sanitizer covers that path. The trigger is now `isAdmin`-only,
+     which also fixes a broken affordance: the drawer needs `/api/clients`, which
+     **403s** for staff, so they could never have submitted anyway.
+  2. **`/api/products` served prices to staff.** Now stripped for STAFF in
+     `products.routes` (`prices: undefined`, dropped from the JSON). Safe because
+     the only price consumers are the New Order drawer (owner/admin) and
+     Settings → Products (owner); the **Production page uses the catalog for
+     `loavesPerMix`/`bagType` only**, which are untouched. `Product.prices` stays
+     required in the shared type, so it now *lies* at runtime for staff —
+     `NewOrderDrawer.wholesalePrice` was made `?.`-safe accordingly.
+- **Swept every `formatCurrency` call site** (8 files). The other five —
+  `ClientDetailDrawer`, `PnLSection`, `ReportingPage`, `WholesaleDashboard`,
+  `SettingsPage` — all sit behind `ProtectedRoute roles={['OWNER','ADMIN']}` or
+  `['OWNER']` (verified in `App.tsx`), so staff cannot reach them. The three
+  order surfaces were the whole exposure.
+
+### Owner-only reversal (task 2)
+`ALLOWED_TRANSITIONS.FULFILLED` is now `['CONFIRMED']`; `Order` gained
+`reversalReason`/`reversalAt`/`reversalById` (migration
+`20260805145655_add_order_reversal`, additive).
+
+- **The brief's route guard was broken and was not used.** It proposed
+  `if (status === 'CONFIRMED' && req.user.role !== 'OWNER') return 403`, which
+  also rejects the ordinary **PENDING → CONFIRMED** confirmation for admins and
+  staff — the target status alone cannot distinguish a reversal from a normal
+  confirmation. Authorization therefore lives in `updateStatus`, the only place
+  that knows the **current** status, throwing `ReversalNotPermittedError` → 403.
+  Regression-tested: a STAFF user can still confirm a pending order (200) but
+  cannot reverse a fulfilled one (403).
+- **A reason is required server-side**, not just in the UI (it's the only record
+  of why a fulfilled order was reopened) — empty or whitespace-only → 400. It is
+  stored trimmed.
+- Reversal clears `qbInvoiceId`/`qbInvoiceNumber`/`qbInvoiceSyncedAt`/
+  `qbPaymentStatus`/`qbPaymentSyncedAt`. **This only unlinks locally — an invoice
+  already raised in QuickBooks still exists there** and must be voided or
+  credited by hand; the drawer says so. **Delivered quantities are deliberately
+  NOT cleared**: they stay editable while CONFIRMED, so the owner corrects rather
+  than re-enters them, and a CONFIRMED order isn't counted by the
+  `delivery_update_needed` alert either way.
+- Only the latest reversal is kept (no history table). A prior reversal is
+  surfaced in the drawer as a golden-crust note with its reason and date.
+
+### Owner-only delete (task 3)
+There was **no** delete button in the drawer, and — more importantly —
+`DELETE /api/orders/:id` carried **no role guard**: the `/api/orders` mount is
+only `requireAuth`, so any staff user could soft-delete an order. Now
+`requireOwner`, and the service refuses to delete an order with a `qbInvoiceId`
+(400) — the client has been billed, so it can't just vanish. The UI mirrors both
+rules (owner-only, hidden when invoiced) with an inline confirm.
+**Known consequence:** reversing an order clears its local invoice link, which
+then *permits* deletion even though the QuickBooks invoice still exists — void it
+in QuickBooks first.
+
+### Verified
+- All three workspaces `tsc --noEmit` clean; `build:api` + `build:web` succeed.
+- **`formatCurrency`**: unit-run against the real export — `undefined`/`null`/
+  `NaN` → `—`; `0` → `$0.00`; `677.5` → `$677.50`; `-12.3` → `-$12.30`. No input
+  produces `NaN`.
+- **Staff money audit via curl**: across all 9 orders in the staff list response,
+  **zero** of `totalAmount`/`deliveredAmount`/`customerContact`/`unitPrice`/
+  `totalPrice`/`deliveredTotal` are present. Staff `/api/products` has **no
+  `prices` key** while `loavesPerMix`/`bagType` remain; owner still gets prices
+  (4.50). Staff get **403** on `/api/clients` and `/api/quickbooks/status`.
+- **Reversal**: staff PENDING→CONFIRMED **200** (no regression); staff reversal
+  **403**; owner reversal with no reason **400**, whitespace-only reason **400**;
+  owner reversal with a reason **200** — status CONFIRMED, reason trimmed and
+  stored, `reversalAt`/`reversalById` set, and **all five QB fields null**; the
+  reversed order then re-fulfils **200**; CANCELLED → CONFIRMED still **422**.
+- **Delete**: staff **403**; owner on an invoiced order **400**; owner on a clean
+  order **204** and the row is confirmed soft-deleted (`deletedAt` set).
+- Local dev DB **reseeded to pristine** (0 reversed, 0 soft-deleted, 0 delivered
+  recorded, 0 schedules) and the `bull:shift-notifications:*` keys cleared.
+- **Not verified in a browser**: the Chrome extension remains disconnected, so
+  the reversal panel, the delete confirm, the hidden amount column and the
+  now-hidden `+ New order` button are typecheck/build-clean with curl-proven
+  APIs, but **were not eyeballed**. In particular "log in as staff and confirm no
+  prices anywhere" was verified at the **API + code-gating** level, not visually.
+
 ## 2026-08-05 session (part 24): schedule assignment renders from the POST response; delivered-vs-ordered quantities on orders
 
 Two things: (1) the schedule slot now fills in from the assign response instead
@@ -2404,6 +2514,17 @@ but is no longer imported by `App.tsx`.)
 - `src/components/staff/SOPsTab.tsx` — SOP reordering is via the manual
   "Order" number field, not drag-and-drop (brief's allowed escape hatch).
   `PATCH /api/sops/reorder` exists and works, ready for a drag UI later.
+- `src/utils/currency.ts` (part 25) — `formatCurrency` accepts
+  `number | undefined | null` and renders `—` rather than `$NaN`. It is a
+  backstop: callers should still gate money on role, since a stray `—` in an
+  owner view means a genuine data bug that the formatter is now hiding.
+- `src/pages/wholesale/OrdersPage.tsx` (part 25) — `+ New order` is
+  owner/admin-only (the drawer prices client-side off `/api/products` and needs
+  `/api/clients`, which 403s for staff). `OrderRow` takes `showAmounts`.
+- `src/components/orders/OrderDetailDrawer.tsx` (part 25) — money is gated on
+  `isAdmin`, the Invoice block and the reversal/delete controls on `isOwner`.
+  Reversal/delete errors use their own `dangerError` state so they render inside
+  their panels rather than beside the status buttons far above.
 - `src/components/orders/OrderDetailDrawer.tsx` (part 24) — the delivered-quantity
   editor is hidden once an order is invoiced (changing it then would silently
   diverge from what the client was billed). Money is rendered on a
@@ -2533,6 +2654,18 @@ but is no longer imported by `App.tsx`.)
 - `apps/web/src/main.tsx` — registers the Workbox SW via `registerSW`
   (`virtual:pwa-register`, part 17, `autoUpdate`); push handlers are in
   `public/sw-push.js`. PWA is complete (manifest + offline shell).
+- `src/modules/orders/orders.service.ts` (part 25) — the owner-only check for the
+  FULFILLED → CONFIRMED reversal lives in `updateStatus`, **not** the route,
+  because only it knows the current status; gating on the target status alone
+  would break ordinary PENDING → CONFIRMED for admins/staff. Reversal clears the
+  local QuickBooks link but **cannot** void the real invoice — and because the
+  link is gone, the order then becomes deletable. `deleteOrder` refuses while
+  `qbInvoiceId` is set; `DELETE /api/orders/:id` is now `requireOwner` (it
+  previously had no role guard at all).
+- `src/modules/products/products.routes.ts` (part 25) — `prices` is stripped for
+  STAFF. `Product.prices` is still **required** in the shared type, so the type
+  overstates what staff receive; any new price consumer must either be
+  owner/admin-gated or handle `prices` being absent.
 - `src/modules/orders/orders.service.ts` (part 24) — `updateDeliveredQuantities`
   recomputes `deliveredAmount`/`hasDeliveryVariance` across **all** items (not
   just the submitted subset) inside one `$transaction`; an item with nothing
@@ -2570,6 +2703,10 @@ but is no longer imported by `App.tsx`.)
   now `http://localhost:4000/api/quickbooks/callback` (part 15).
 
 ### Schema
+- **Order reversal (part 25)**: `Order.reversalReason`/`reversalAt`/`reversalById`
+  (all nullable; `reversalById` is a plain string, not an FK). Only the most
+  recent reversal survives — no history table, so repeated reversals overwrite.
+  Migration `20260805145655_add_order_reversal` is additive only.
 - **Delivered quantities (part 24)**: `OrderItem.deliveredQuantity` (Int?),
   `deliveredTotal` (Float?), `deliveredAt` (DateTime?), `deliveredById` (String?,
   **not** an FK); `Order.deliveredAmount` (Float?) + `hasDeliveryVariance`

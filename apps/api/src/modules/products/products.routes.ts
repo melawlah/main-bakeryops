@@ -87,10 +87,20 @@ function validateCreateProductBody(body: unknown): { errors: FieldError[]; data?
 
 export const productsRouter = Router()
 
-productsRouter.get('/', async (_req: Request, res: Response, next: NextFunction) => {
+// Product prices are financial data. This router is all-authenticated because
+// staff need the catalog (the Production page reads loavesPerMix/bagType), but
+// they must not receive `prices` — the only price consumers are the New Order
+// drawer (owner/admin) and Settings → Products (owner). Fields set to
+// `undefined` are dropped from the JSON entirely, same trick as
+// orders.service.sanitizeOrderForStaff.
+function stripPricesForStaff<T extends { prices?: unknown }>(product: T, role?: string) {
+  return role === 'STAFF' ? { ...product, prices: undefined } : product
+}
+
+productsRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const products = await productsService.getAll(SEEDED_BAKERY_ID)
-    res.json(products)
+    res.json(products.map((p) => stripPricesForStaff(p, req.user?.role)))
   } catch (err) {
     next(err)
   }
@@ -102,7 +112,7 @@ productsRouter.get('/:id', async (req: Request, res: Response, next: NextFunctio
     if (!product) {
       return res.status(404).json({ error: `Product ${req.params.id} not found` })
     }
-    res.json(product)
+    res.json(stripPricesForStaff(product, req.user?.role))
   } catch (err) {
     next(err)
   }
