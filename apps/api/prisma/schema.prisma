@@ -15,6 +15,11 @@ model Bakery {
   premixUpdatedAt DateTime?
   premixUpdatedBy String?
   labourRatePerHour Float         @default(15.65)
+  // IANA zone the bakery's wall-clock times mean. Shift templates store plain
+  // "HH:MM" strings, so converting them to real instants requires knowing this
+  // — relying on the server process's timezone silently broke in production,
+  // where Railway runs in UTC (see staff.service.assignShift).
+  timezone          String        @default("America/Moncton")
   // QuickBooks Online OAuth connection (per-bakery).
   qbAccessToken     String?
   qbRefreshToken    String?

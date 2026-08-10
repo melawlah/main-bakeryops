@@ -85,6 +85,45 @@ type OrderWithRelations = Awaited<ReturnType<typeof prisma.order.findFirst>> & {
   items?: Record<string, unknown>[]
 }
 
+// A driver needs to find the door and hand over the right number of loaves —
+// nothing else. This is an allow-list, not a strip-list: only these fields are
+// copied out, so a field added to Order later can never leak here by default
+// (unlike the staff sanitizer, where a new money column must be remembered).
+function sanitizeOrderForDriver(order: OrderWithRelations) {
+  const client = order.client as
+    | { name?: string; city?: string | null; address?: string | null; deliveryNotes?: string | null }
+    | null
+    | undefined
+  return {
+    id: order.id,
+    status: order.status,
+    client: client
+      ? {
+          name: client.name,
+          city: client.city ?? undefined,
+          address: client.address ?? undefined,
+          deliveryNotes: client.deliveryNotes ?? undefined,
+        }
+      : // Walk-in with no client record — the name is all there is.
+        { name: (order as unknown as { customerName?: string }).customerName },
+    items: Array.isArray(order.items)
+      ? order.items.map((item) => ({
+          name: (item as { name?: string }).name,
+          quantity: (item as { quantity?: number }).quantity,
+          deliveredQuantity: (item as { deliveredQuantity?: number | null }).deliveredQuantity ?? undefined,
+        }))
+      : [],
+  }
+}
+
+// Single entry point for role-based order shaping, so every read path
+// (getAll/getById/getByClient) applies the same rules.
+function sanitizeOrderForRole(order: OrderWithRelations, role?: string) {
+  if (role === 'DRIVER') return sanitizeOrderForDriver(order)
+  if (role === 'STAFF') return sanitizeOrderForStaff(order)
+  return order // OWNER and ADMIN get the full order
+}
+
 // Strip financial + contact data so a STAFF user only sees what's needed to
 // pack an order: client name, products, quantities, status. Fields set to
 // `undefined` are dropped from the JSON response entirely. Item pricing
@@ -119,23 +158,33 @@ async function getAll(bakeryId: string, filters: OrderFilters = {}, userRole?: s
   const weekStart = getMostRecentMonday()
   const weekEnd = getWeekEnd(weekStart)
 
+  // A driver's view is a delivery run, not a browsable list: today's confirmed
+  // orders only, regardless of what filters the request asked for. Enforced
+  // server-side so it holds no matter what the client sends.
+  // TODO: key this off a real delivery date once orders carry one — createdAt is
+  // a stand-in, so an order taken yesterday for today's run won't show up.
+  const isDriver = userRole === 'DRIVER'
+  const todayStart = new Date()
+  todayStart.setHours(0, 0, 0, 0)
+  const todayEnd = new Date(todayStart)
+  todayEnd.setDate(todayEnd.getDate() + 1)
+
   const orders = await prisma.order.findMany({
-    where: {
-      bakeryId,
-      deletedAt: null,
-      ...(filters.status ? { status: filters.status } : {}),
-      ...(filters.variant ? { variant: filters.variant } : {}),
-      ...(filters.channel ? { channel: filters.channel } : {}),
-      ...(filters.week === 'current' ? { createdAt: { gte: weekStart, lt: weekEnd } } : {}),
-    },
+    where: isDriver
+      ? { bakeryId, deletedAt: null, status: 'CONFIRMED', createdAt: { gte: todayStart, lt: todayEnd } }
+      : {
+          bakeryId,
+          deletedAt: null,
+          ...(filters.status ? { status: filters.status } : {}),
+          ...(filters.variant ? { variant: filters.variant } : {}),
+          ...(filters.channel ? { channel: filters.channel } : {}),
+          ...(filters.week === 'current' ? { createdAt: { gte: weekStart, lt: weekEnd } } : {}),
+        },
     include: ORDER_INCLUDE,
     orderBy: { createdAt: 'desc' },
   })
 
-  if (userRole === 'STAFF') {
-    return orders.map((o) => sanitizeOrderForStaff(o as unknown as OrderWithRelations))
-  }
-  return orders
+  return orders.map((o) => sanitizeOrderForRole(o as unknown as OrderWithRelations, userRole))
 }
 
 async function getById(id: string, bakeryId: string, userRole?: string) {
@@ -143,10 +192,8 @@ async function getById(id: string, bakeryId: string, userRole?: string) {
     where: { id, bakeryId, deletedAt: null },
     include: ORDER_INCLUDE,
   })
-  if (order && userRole === 'STAFF') {
-    return sanitizeOrderForStaff(order as unknown as OrderWithRelations)
-  }
-  return order
+  if (!order) return order
+  return sanitizeOrderForRole(order as unknown as OrderWithRelations, userRole)
 }
 
 async function getByClient(clientId: string, bakeryId: string, userRole?: string) {
@@ -155,10 +202,7 @@ async function getByClient(clientId: string, bakeryId: string, userRole?: string
     include: ORDER_INCLUDE,
     orderBy: { createdAt: 'desc' },
   })
-  if (userRole === 'STAFF') {
-    return orders.map((o) => sanitizeOrderForStaff(o as unknown as OrderWithRelations))
-  }
-  return orders
+  return orders.map((o) => sanitizeOrderForRole(o as unknown as OrderWithRelations, userRole))
 }
 
 async function create(data: CreateOrderDTO) {

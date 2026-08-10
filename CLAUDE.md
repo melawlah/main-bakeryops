@@ -8,6 +8,138 @@ every decision made, every `TODO:` left in the code, and what to tackle
 next. It's updated at the end of each work session rather than kept
 per-session, so treat it as the current source of truth, not a changelog.
 
+## 2026-08-10 session (part 26): the production timezone bug, DRIVER role, manual clock-out, location grouping
+
+Six things, but the important one is the first: **shift times were three hours
+wrong in production** and my part-24 verification could never have caught it.
+
+### The shift-time timezone bug — and why local testing missed it (task 2)
+Production stored Franklin's 17:00 Baker 1 shift as `2026-08-07T17:00:00Z`.
+17:00 ADT is `20:00Z`, so every stored shift was **three hours early**.
+
+Root cause: `atTime()` did `date.setHours(h, m)`, which uses the **server
+process's** timezone. Reproduced deterministically:
+- `TZ=UTC` (Railway): `atTime(Aug 7, "17:00")` → `2026-08-07T17:00:00Z` ✗
+- `TZ=America/Moncton` (my Mac): → `2026-08-06T20:00:00Z` — right time of day,
+  **wrong calendar day**, because a UTC-midnight productionDate is the previous
+  day at 21:00 local.
+
+So the code was wrong in *two* different ways and happened to look right locally.
+**Part 24 verified `20:00Z` on this machine and I reported it as correct** — it
+was correct for an ADT process and broken for the UTC one that actually runs in
+production. Any future date/time work has to be checked under `TZ=UTC`.
+
+The fix: `Bakery.timezone` (default `America/Moncton`, migration
+`20260810232207_add_bakery_timezone` — additive with a default, so existing rows
+backfill and the brief's manual UPDATE script was unnecessary), plus a new
+dependency-free **`apps/api/src/lib/shiftTime.ts`** using `date-fns-tz`'s
+`fromZonedTime`. It reads the production date's calendar day with **UTC getters**
+(both a UTC-midnight and an ADT-midnight marker resolve to the same day across
+the Americas — documented as not holding east of UTC), builds a naive
+`YYYY-MM-DDTHH:mm:00` wall-clock string, and converts it in the bakery's zone.
+Overnight shifts roll the **calendar date** before conversion rather than adding
+24h, so a DST boundary stays correct.
+
+Extracted to `lib/` rather than left in `staff.service.ts` because importing that
+service pulls in Prisma, Redis and the WhatsApp client — the first test attempt
+hung for two minutes on open connections. `timezone` is now on `BakeryProfile`
+and editable in Settings → Bakery (validated server-side against `Intl`, not a
+hardcoded list).
+
+**Committed regression script**: `npm run check:shift-time --workspace apps/api`
+(`scripts/check-shift-time.ts`) — asserts exact instants for the production bug
+case, both marker forms, a same-day shift and a winter **AST (UTC-4)** shift.
+**ALL PASS under `TZ=UTC`, `TZ=America/Moncton` and `TZ=Asia/Tokyo`.**
+
+### Notification jobs (task 1) — not the bug it looked like
+`ShiftNotificationJob` was empty in production, but **`scheduleForAssignment` was
+being called correctly**. Every production assignment is dated Aug 6–7 and today
+is Aug 10: `scheduleForAssignment` skips any reminder already in the past, so
+zero rows is *correct* for historical shifts. The real defect was that the skip
+was **silent** — indistinguishable from Redis being down. `assignShift` now logs
+either the scheduled reminders with their times, a warning naming the shift when
+all three are in the past, or a loud error on failure. (REDIS_URL must be set on
+Railway or the API would fail its boot check and `/health` wouldn't answer, so
+Redis is reachable there.)
+
+### Keep me signed in (task 3)
+The mechanism was already sound: 7-day token when `rememberMe` is set (verified
+by decoding `exp`), `/me` returns the right shape, `ProtectedRoute` waits on
+`isLoading`. But `restoreSession` cleared the token on **any** failure, so a
+single offline moment or one 5xx permanently destroyed a valid 7-day session — on
+a PWA used on phones in a bakery, that is very likely the lived symptom. Added
+`ApiError` (carrying HTTP `status`, 0 for transport failures) and the token is now
+discarded **only on 401/403**; anything else keeps it and logs, so the next load
+retries.
+**Note**: `bakeryops.vercel.app` currently serves a *different* application (a
+Next.js "BakeryOps Platform" that redirects to `/admin`), not this Vite app — so
+the deployed bundle for this codebase could not be inspected, and if the symptom
+was seen there it wasn't this code. Worth confirming where this app is deployed.
+
+### Manual clock-out (task 4)
+`POST /api/staff/clock/manual-out` (owner/admin) → `clockService.manualClockOut`,
+recording the **supplied** time rather than `now()`, with who did it written into
+`notes` (there's no actor column). Guards: not-clocked-in, clock-out before
+clock-in, and future times all **409**. No geolocation is recorded — the manager
+wasn't necessarily where the staff member was. Timesheets tab shows the control
+only for members `/api/staff/team` reports as currently clocked in.
+Verified: an 18:00→02:00 overnight pair returns **8 hours**, and all three guards
+plus a staff **403** fire.
+
+### DRIVER role (task 5)
+`UserRole` gained `DRIVER` (no migration — `role` is already a String).
+- `sanitizeOrderForDriver` is an **allow-list**, not a strip-list: it copies out
+  only id, status, client name/city/address/deliveryNotes, and item
+  name/quantity/deliveredQuantity. A column added to `Order` later therefore
+  cannot leak to drivers by default — the opposite of the staff sanitizer, where
+  every new money field must be remembered. All three read paths now go through
+  one `sanitizeOrderForRole`.
+- Driver scope (today + CONFIRMED) is applied **server-side in `getAll`**, so it
+  can't be widened by query params — verified with `?status=FULFILLED`.
+  **TODO**: it keys off `createdAt`, a stand-in until orders carry a real
+  delivery date, so an order taken yesterday for today's run won't appear.
+- Driver nav is a single Orders entry (sidebar + bottom bar), post-login goes to
+  Orders, and `ProtectedRoute` pins drivers to `/wholesale/orders` centrally —
+  done there rather than per-route because most routes carry no `roles` prop and
+  would otherwise be driver-visible.
+- `/wholesale/orders` splits at the route (`OrdersRoute`) into `DriverManifest`
+  vs `OrdersPage`, so a driver never runs the orders page's hooks (its WhatsApp
+  review-queue fetch is not a driver's business).
+- **Two leaks I introduced by adding the role, then fixed**: `/api/products`
+  stripped prices only for `STAFF`, so DRIVER would have received them — now an
+  allow-list (`OWNER`/`ADMIN` only), so future roles default to closed. And
+  `/api/whatsapp` was any-authenticated, exposing customer phone numbers — now
+  `OWNER`/`ADMIN`/`STAFF`.
+
+### Orders grouped by location (task 6)
+List / By location toggle, owner+admin, **Confirmed tab only**, grouped by
+`client.city` with a "No location" bucket kept last. Grouping is
+case-insensitive so "saint john" and "Saint John" don't split. Preference
+persists to `localStorage['orders_view_preference']`.
+
+### Verified
+- All three workspaces `tsc --noEmit` clean; `build:api` + `build:web` succeed.
+- **Timezone, under an API forced to `TZ=UTC` (Railway's exact condition)**:
+  assigning Moulder 17:00–01:00 on Wed Aug 19 stored `shiftDate`
+  **2026-08-19T20:00:00.000Z** and `shiftEndDate` **2026-08-20T04:00:00.000Z** —
+  correct ADT instants, where the old code stored `17:00Z`. The server also
+  produced UTC-midnight production dates, confirming the Railway shape.
+- **Notification jobs**: that same future assignment created exactly **3** rows
+  (19:30Z / 03:45Z / 04:00Z = 30-min-before, 15-min-before-end, at-end in ADT)
+  plus **3** BullMQ delayed jobs, and logged them.
+- **Driver**: invited via the API, logged in, `GET /api/orders` returned only
+  today's CONFIRMED with top-level keys exactly `[client, id, items, status]`,
+  client keys limited to the delivery fields, and item keys to
+  `[name, quantity]`. **403** on staff/team, clients, inventory, dashboard,
+  reporting, bakery profile and whatsapp. `getById` equally sanitized.
+- **Prices by role**: owner True, staff False, driver False.
+- Local dev DB **reseeded to pristine** (timezone `America/Moncton`, 0 drivers /
+  schedules / notification jobs / clock events); Redis queue keys cleared.
+- **Not verified in a browser**: the Chrome extension is *still* disconnected, so
+  the Settings timezone select, the Timesheets manual-clock-out form, the driver
+  manifest and the location-grouping toggle are typecheck/build-clean with
+  curl-proven APIs but **were not eyeballed**.
+
 ## 2026-08-05 session (part 25): staff see zero money; owner-only reversal of fulfilled orders; owner-only delete
 
 Three things: (1) closed **every** financial leak reachable by a STAFF user and
@@ -2514,6 +2646,17 @@ but is no longer imported by `App.tsx`.)
 - `src/components/staff/SOPsTab.tsx` — SOP reordering is via the manual
   "Order" number field, not drag-and-drop (brief's allowed escape hatch).
   `PATCH /api/sops/reorder` exists and works, ready for a drag UI later.
+- `src/lib/api.ts` + `src/context/AuthContext.tsx` (part 26) — `ApiError` carries
+  the HTTP status (0 = transport failure). Session restore discards the token
+  **only on 401/403**; previously any failure (offline, 5xx) destroyed a valid
+  7-day session. Keep that distinction when touching restore.
+- `src/pages/wholesale/DriverManifest.tsx` (part 26) — the driver's only screen.
+  Read-only by design: no status actions, no delivered-quantity entry (a driver
+  recording deliveries would be a sensible follow-up, and the API already allows
+  all roles on `PATCH /:id/delivered`).
+- `src/pages/wholesale/OrdersPage.tsx` (part 26) — location grouping is
+  Confirmed-tab-only and owner/admin-only; preference in
+  `localStorage['orders_view_preference']`.
 - `src/utils/currency.ts` (part 25) — `formatCurrency` accepts
   `number | undefined | null` and renders `—` rather than `$NaN`. It is a
   backstop: callers should still gate money on role, since a stray `—` in an
@@ -2654,6 +2797,21 @@ but is no longer imported by `App.tsx`.)
 - `apps/web/src/main.tsx` — registers the Workbox SW via `registerSW`
   (`virtual:pwa-register`, part 17, `autoUpdate`); push handlers are in
   `public/sw-push.js`. PWA is complete (manifest + offline shell).
+- `src/lib/shiftTime.ts` (part 26) — the ONLY place shift wall-clock → instant
+  conversion should happen. Dependency-free on purpose: importing
+  `staff.service.ts` pulls in Prisma/Redis/WhatsApp and hangs a test process.
+  Reads the production date's calendar day with **UTC getters**, which is correct
+  for zones at or west of UTC but **wrong east of it** (local midnight there is
+  the previous UTC day) — revisit if a bakery outside the Americas is added.
+- `src/modules/orders/orders.service.ts` (part 26) — `sanitizeOrderForDriver` is
+  an allow-list; `sanitizeOrderForRole` is the single entry point for all three
+  read paths. The driver's today-only filter keys off `createdAt` as a stand-in
+  for a real delivery date, so an order taken yesterday for today's run is
+  missed — fix when orders gain a delivery date.
+- `src/modules/staff/clock.service.ts` (part 26) — `manualClockOut` records the
+  supplied time, not `now()`, writes the actor into `notes` (no actor column),
+  and stores no geolocation. Successive manual corrections overwrite nothing —
+  each creates a new CLOCK_OUT event, so a mistaken one must be removed in SQL.
 - `src/modules/orders/orders.service.ts` (part 25) — the owner-only check for the
   FULFILLED → CONFIRMED reversal lives in `updateStatus`, **not** the route,
   because only it knows the current status; gating on the target status alone
@@ -2703,6 +2861,16 @@ but is no longer imported by `App.tsx`.)
   now `http://localhost:4000/api/quickbooks/callback` (part 15).
 
 ### Schema
+- **Bakery timezone (part 26)**: `Bakery.timezone` (String, default
+  `America/Moncton`) — the IANA zone that shift templates' naive "HH:MM" strings
+  mean. **Never rely on the server process timezone for this**: Railway runs in
+  UTC and doing so stored every shift three hours early. Conversion lives in
+  `lib/shiftTime.ts`; regression: `npm run check:shift-time --workspace apps/api`,
+  which must pass under `TZ=UTC` as well as locally.
+- **DRIVER role (part 26)**: no migration — `User.role` is already a String.
+  Adding it silently widened two any-authenticated endpoints (`/api/products`
+  prices, `/api/whatsapp`), both since converted to role allow-lists. Any future
+  role must be checked against every `requireAuth`-only mount.
 - **Order reversal (part 25)**: `Order.reversalReason`/`reversalAt`/`reversalById`
   (all nullable; `reversalById` is a plain string, not an FK). Only the most
   recent reversal survives — no history table, so repeated reversals overwrite.
@@ -2883,6 +3051,13 @@ production-hardened server, ENVIRONMENT.md, and DEPLOY.md are committed; both
 apps build clean and typecheck. The remaining deploy work is **manual** (in the
 Railway/Vercel dashboards, per DEPLOY.md) plus:
 
+0a. **Confirm where this app is actually deployed.** `bakeryops.vercel.app` (the
+   URL in DEPLOY.md/ENVIRONMENT.md) now serves a **different** application — a
+   Next.js "BakeryOps Platform" that redirects to `/admin` — not this Vite app.
+   Until that's resolved, front-end production behaviour can't be verified, and
+   `VITE_API_URL` must be confirmed on whatever host does serve this build (if it
+   is unset at build time the bundle falls back to `http://localhost:4000`, which
+   would break session restore on every refresh).
 0. **Set `NODE_ENV=production` in the Railway service variables** — the deployed
    API currently reports `"environment":"development"` on `/health` (found in
    part 23), so the part-20 production CORS hardening never engages and the

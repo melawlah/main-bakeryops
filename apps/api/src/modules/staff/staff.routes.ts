@@ -238,6 +238,31 @@ staffRouter.post('/clock', async (req: Request, res: Response, next: NextFunctio
   }
 })
 
+// POST /api/staff/clock/manual-out — owner/admin closes a shift someone forgot
+// to clock out of, at the time they actually left.
+staffRouter.post('/clock/manual-out', requireManager, async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const b = (req.body ?? {}) as Record<string, unknown>
+    const errors: FieldError[] = []
+    if (typeof b.userId !== 'string' || !b.userId) errors.push({ field: 'userId', message: 'Required' })
+    if (typeof b.clockOutTime !== 'string' || Number.isNaN(Date.parse(b.clockOutTime))) {
+      errors.push({ field: 'clockOutTime', message: 'Must be a valid ISO date' })
+    }
+    if (errors.length > 0) return res.status(400).json({ errors })
+
+    const result = await clockService.manualClockOut(
+      req.user!.bakeryId,
+      b.userId as string,
+      new Date(b.clockOutTime as string),
+      req.user!.userId,
+    )
+    res.status(201).json(result)
+  } catch (err) {
+    if (err instanceof ClockError) return res.status(409).json({ error: err.message })
+    next(err)
+  }
+})
+
 staffRouter.get('/clock/status', async (req: Request, res: Response, next: NextFunction) => {
   try {
     res.json(await clockService.getCurrentStatus(req.user!.userId, req.user!.bakeryId))

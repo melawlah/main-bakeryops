@@ -20,12 +20,16 @@ async function getProfile(bakeryId: string) {
     premixUpdatedAt: bakery.premixUpdatedAt ?? undefined,
     premixUpdatedBy: bakery.premixUpdatedBy ?? undefined,
     labourRatePerHour: bakery.labourRatePerHour,
+    timezone: bakery.timezone,
   }
 }
 
 async function updateProfile(bakeryId: string, data: UpdateBakeryProfileDTO) {
   if (data.name !== undefined) {
     await prisma.bakery.update({ where: { id: bakeryId }, data: { name: data.name } })
+  }
+  if (data.timezone !== undefined) {
+    await prisma.bakery.update({ where: { id: bakeryId }, data: { timezone: data.timezone } })
   }
   if (data.defaultCurrency !== undefined) {
     // Apply the catalog currency across every price row for this bakery.

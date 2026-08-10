@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "db:generate": "prisma generate --schema=prisma/schema.prisma",
     "db:migrate": "prisma migrate deploy --schema=prisma/schema.prisma",
-    "db:setup": "tsx scripts/migrate-and-seed.ts"
+    "db:setup": "tsx scripts/migrate-and-seed.ts",
+    "check:shift-time": "tsx scripts/check-shift-time.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.112.1",
@@ -19,6 +20,7 @@
     "bcryptjs": "^3.0.3",
     "bullmq": "^5.80.9",
     "cors": "^2.8.5",
+    "date-fns-tz": "^3.2.0",
     "dotenv": "^16.4.5",
     "express": "^4.21.1",
     "express-rate-limit": "^7.4.1",

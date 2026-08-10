@@ -45,6 +45,19 @@ const TABS: { key: TabKey; label: string }[] = [
 
 const CURRENCIES = ['CAD', 'USD', 'GBP', 'EUR']
 
+// Shift templates store naive "HH:MM"; this is the zone those times mean, and
+// what the server converts from. Atlantic Canada first since that's where the
+// bakery is — the list is a convenience, not a constraint (the API validates
+// any IANA zone, and an unlisted stored value is preserved in the select).
+const TIMEZONES = [
+  'America/Moncton',
+  'America/Halifax',
+  'America/Toronto',
+  'America/St_Johns',
+  'America/Vancouver',
+  'UTC',
+]
+
 const COST_CATEGORY_LABELS: Record<OperatingCostCategory, string> = {
   labour: 'Labour',
   delivery: 'Delivery',
@@ -131,6 +144,7 @@ function BakeryTab({ onToast }: { onToast: (m: string) => void }) {
   const [profile, setProfile] = useState<BakeryProfile | null>(null)
   const [name, setName] = useState('')
   const [currency, setCurrency] = useState('CAD')
+  const [timezone, setTimezone] = useState('America/Moncton')
   const [labourRate, setLabourRate] = useState('')
   const [isSaving, setIsSaving] = useState(false)
 
@@ -139,6 +153,7 @@ function BakeryTab({ onToast }: { onToast: (m: string) => void }) {
       setProfile(p)
       setName(p.name)
       setCurrency(p.defaultCurrency)
+      setTimezone(p.timezone)
       setLabourRate(String(p.labourRatePerHour))
     })
   }, [])
@@ -152,7 +167,7 @@ function BakeryTab({ onToast }: { onToast: (m: string) => void }) {
     }
     setIsSaving(true)
     try {
-      const dto: UpdateBakeryProfileDTO = { name: name.trim(), defaultCurrency: currency }
+      const dto: UpdateBakeryProfileDTO = { name: name.trim(), defaultCurrency: currency, timezone }
       await apiClient.patch<BakeryProfile>('/api/bakery/profile', dto)
       // Labour rate has its own owner-only endpoint.
       const updated = await apiClient.patch<BakeryProfile>('/api/bakery/labour-rate', { labourRatePerHour: rate })
@@ -198,6 +213,29 @@ function BakeryTab({ onToast }: { onToast: (m: string) => void }) {
             </option>
           ))}
         </select>
+      </div>
+      <div>
+        <label htmlFor="timezone" className="block text-sm font-medium text-espresso">
+          Timezone
+        </label>
+        <select
+          id="timezone"
+          value={timezone}
+          onChange={(e) => setTimezone(e.target.value)}
+          className="mt-1.5 min-h-12 w-full rounded-xl border border-espresso/15 bg-flour-white px-4 text-espresso outline-none focus:border-brick-oven/50"
+        >
+          {/* Include whatever is stored, even if it's outside this short list,
+              so saving the form can never silently change it. */}
+          {(TIMEZONES.includes(timezone) ? TIMEZONES : [timezone, ...TIMEZONES]).map((tz) => (
+            <option key={tz} value={tz}>
+              {tz}
+            </option>
+          ))}
+        </select>
+        <p className="mt-1 text-xs text-espresso/40">
+          Shift times are entered as this bakery's local clock and converted from it — Atlantic Canada
+          shifts between ADT (UTC-3) in summer and AST (UTC-4) in winter automatically.
+        </p>
       </div>
       <div>
         <label htmlFor="labourRate" className="block text-sm font-medium text-espresso">
@@ -448,7 +486,7 @@ function RecipeTab({ onToast }: { onToast: (m: string) => void }) {
 }
 
 // --- Tab 4: Team ---
-const ROLE_OPTIONS: UserRole[] = ['OWNER', 'ADMIN', 'STAFF']
+const ROLE_OPTIONS: UserRole[] = ['OWNER', 'ADMIN', 'STAFF', 'DRIVER']
 
 function TeamTab({ onToast }: { onToast: (m: string) => void }) {
   const { user, isOwner } = useAuth()

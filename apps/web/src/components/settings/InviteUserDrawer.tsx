@@ -12,6 +12,8 @@ interface InviteUserDrawerProps {
 
 const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
   { value: 'STAFF', label: 'Staff' },
+  // Delivery-only: today's confirmed orders, no money, no other pages.
+  { value: 'DRIVER', label: 'Driver' },
   { value: 'ADMIN', label: 'Admin' },
   { value: 'OWNER', label: 'Owner' },
 ]

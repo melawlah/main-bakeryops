@@ -6,6 +6,7 @@ import type {
   CreateUnavailabilityDTO,
 } from '@bakeryops/shared'
 import { prisma } from '../../lib/prisma.js'
+import { DEFAULT_TIMEZONE, shiftInstants } from '../../lib/shiftTime.js'
 import { getMostRecentMonday, getWeekEnd } from '../../lib/week.js'
 import { pairClockEvents } from './clock.service.js'
 import { whatsappService } from '../whatsapp/index.js'
@@ -33,14 +34,6 @@ function addDays(base: Date, n: number): Date {
 
 function sameDay(a: Date, b: Date): boolean {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
-}
-
-// Parse "HH:MM" onto a copy of `date`, returning a full timestamp.
-function atTime(date: Date, hhmm: string): Date {
-  const [h, m] = hhmm.split(':').map(Number)
-  const d = new Date(date)
-  d.setHours(h, m, 0, 0)
-  return d
 }
 
 function computeDurationHours(startTime: string, endTime: string, crossesMidnight: boolean): number {
@@ -248,11 +241,13 @@ async function assignShift(scheduleId: string, bakeryId: string, data: AssignShi
   const shift = await prisma.shiftTemplate.findFirst({ where: { id: data.shiftTemplateId, bakeryId } })
   if (!shift) throw new StaffNotFoundError(`Shift template ${data.shiftTemplateId} not found`)
 
+  // The bakery's timezone is what the template's "HH:MM" means — never the
+  // server's. Falls back to the default if a row predates the column.
+  const bakery = await prisma.bakery.findUnique({ where: { id: bakeryId }, select: { timezone: true } })
+  const timezone = bakery?.timezone ?? DEFAULT_TIMEZONE
+
   const productionDate = new Date(data.productionDate)
-  const shiftDate = atTime(productionDate, shift.startTime)
-  const shiftEndDate = shift.crossesMidnight
-    ? atTime(addDays(productionDate, 1), shift.endTime)
-    : atTime(productionDate, shift.endTime)
+  const { shiftDate, shiftEndDate } = shiftInstants(productionDate, shift, timezone)
 
   // One assignment per (schedule, shift, production date) — assigning a
   // second person to the same slot replaces the first.
@@ -289,9 +284,28 @@ async function assignShift(scheduleId: string, bakeryId: string, data: AssignShi
 
   // Schedule the three shift reminders. Best-effort — a Redis/queue failure
   // must never break the assignment itself.
-  await shiftNotificationsService.scheduleForAssignment(assignment.id, bakeryId).catch((err) => {
-    console.error('[staff] failed to schedule shift notifications', err)
-  })
+  //
+  // Logged either way. Reminders whose time has already passed are skipped by
+  // design, so a past-dated shift legitimately produces **zero** jobs — which
+  // previously looked identical to a broken queue. Saying which happened is the
+  // difference between "nothing to schedule" and "Redis is down".
+  try {
+    const jobs = await shiftNotificationsService.scheduleForAssignment(assignment.id, bakeryId)
+    if (jobs.length === 0) {
+      console.warn(
+        `[staff] assignment ${assignment.id}: 0 reminders scheduled — all three times are in the past ` +
+          `(shift ${assignment.shiftDate.toISOString()} → ${assignment.shiftEndDate.toISOString()})`,
+      )
+    } else {
+      console.log(
+        `[staff] assignment ${assignment.id}: scheduled ${jobs.length} reminder(s) — ` +
+          jobs.map((j) => `${j.type}@${j.scheduledFor.toISOString()}`).join(', '),
+      )
+    }
+  } catch (err) {
+    // The assignment itself already succeeded; surface the reason loudly.
+    console.error(`[staff] assignment ${assignment.id}: FAILED to schedule shift notifications`, err)
+  }
 
   return assignment
 }

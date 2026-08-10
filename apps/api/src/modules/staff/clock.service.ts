@@ -148,6 +148,56 @@ async function clockOut(userId: string, bakeryId: string, data: ClockEventDTO) {
   return { ...event, hoursWorked, rangeThresholdMetres: rangeThresholdMetres() }
 }
 
+// Owner/admin closes out a shift someone forgot to clock out of. The recorded
+// time is the one supplied (when they actually left), NOT `now()` — the whole
+// point is that the real departure is in the past. Who did it is written into
+// `notes`, since there is no dedicated actor column on ClockEvent.
+async function manualClockOut(
+  bakeryId: string,
+  userId: string,
+  clockOutTime: Date,
+  performedById: string,
+) {
+  const latest = await latestEvent(userId, bakeryId)
+  if (!latest || latest.type !== 'CLOCK_IN') {
+    throw new ClockError('That staff member is not currently clocked in')
+  }
+  // A clock-out before the clock-in would produce negative hours.
+  if (clockOutTime.getTime() <= latest.clockedAt.getTime()) {
+    throw new ClockError('Clock-out time must be after the clock-in time')
+  }
+  if (clockOutTime.getTime() > Date.now() + 60 * 1000) {
+    throw new ClockError('Clock-out time cannot be in the future')
+  }
+
+  const performer = await prisma.user.findUnique({
+    where: { id: performedById },
+    select: { name: true },
+  })
+
+  const event = await prisma.clockEvent.create({
+    data: {
+      userId,
+      bakeryId,
+      type: 'CLOCK_OUT',
+      // No geolocation: the manager wasn't necessarily where the staff member
+      // was, so recording their position would be misleading.
+      latitude: null,
+      longitude: null,
+      distanceFromBakery: null,
+      isWithinRange: null,
+      assignmentId: latest.assignmentId ?? null,
+      clockedAt: clockOutTime,
+      notes: `Manual clock-out by ${performer?.name ?? performedById}`,
+    },
+  })
+
+  // hoursBetween works off full timestamps, so an overnight shift spanning
+  // midnight is handled by the dates themselves — no time-of-day arithmetic.
+  const hoursWorked = hoursBetween(latest.clockedAt, event.clockedAt)
+  return { ...event, hoursWorked }
+}
+
 async function getCurrentStatus(userId: string, bakeryId: string) {
   const now = new Date()
   const startOfDay = new Date(now)
@@ -183,6 +233,7 @@ async function getClockHistory(userId: string, bakeryId: string, weekOf: Date) {
 export const clockService = {
   clockIn,
   clockOut,
+  manualClockOut,
   getCurrentStatus,
   getClockHistory,
 }

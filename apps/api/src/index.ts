@@ -171,7 +171,10 @@ app.use('/webhooks/whatsapp', whatsappWebhookRouter)
 
 // WhatsApp API surface (message review, send) — authenticated; /send is
 // additionally owner-gated per-route inside the router.
-app.use('/api/whatsapp', requireAuth, whatsappRouter)
+// Excludes DRIVER: inbound messages carry customer phone numbers and free-text
+// bodies, and a driver's remit is the delivery run only. Staff keep access
+// because the Orders "Needs review" queue is built from these.
+app.use('/api/whatsapp', requireAuth, requireRole('OWNER', 'ADMIN', 'STAFF'), whatsappRouter)
 
 // Notifications: the vapid-key route is public (browsers fetch it before
 // subscribing); subscription management applies requireAuth per-route.

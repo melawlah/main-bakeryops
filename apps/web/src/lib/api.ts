@@ -8,6 +8,21 @@ interface ApiFieldError {
   message: string
 }
 
+// Carries the HTTP status so callers can tell "the server rejected you" from
+// "the request never landed". AuthContext needs that distinction: a 401 means
+// the token is genuinely dead and should be discarded, whereas an offline blip
+// must NOT throw away a valid 7-day session. `status` is 0 for a transport
+// failure (offline, DNS, CORS) where there is no response at all.
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
 async function extractErrorMessage(res: Response): Promise<string> {
   try {
     const body = (await res.json()) as { error?: string; errors?: ApiFieldError[] }
@@ -43,13 +58,13 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     res = await fetch(`${BASE_URL}${path}`, { ...options, headers })
   } catch (error) {
     if (error instanceof TypeError && error.message === 'Failed to fetch') {
-      throw new Error('Unable to connect. Please check your connection and try again.')
+      throw new ApiError('Unable to connect. Please check your connection and try again.', 0)
     }
     throw error
   }
 
   if (!res.ok) {
-    throw new Error(await extractErrorMessage(res))
+    throw new ApiError(await extractErrorMessage(res), res.status)
   }
 
   if (res.status === 204) {

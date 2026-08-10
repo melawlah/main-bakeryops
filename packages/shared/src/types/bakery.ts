@@ -1,5 +1,7 @@
 export type PortalVariant = 'retail' | 'wholesale'
-export type UserRole = 'OWNER' | 'ADMIN' | 'STAFF'
+// DRIVER is delivery-only: today's confirmed orders, addresses and quantities,
+// never money or customer contact details (see orders.service.sanitizeOrderForRole).
+export type UserRole = 'OWNER' | 'ADMIN' | 'STAFF' | 'DRIVER'
 export type OrderStatus = 'PENDING' | 'CONFIRMED' | 'FULFILLED' | 'CANCELLED'
 export type OrderChannel = 'whatsapp' | 'email' | 'sms' | 'manual'
 export type OrderFrequency = 'weekly' | 'biweekly' | 'adhoc'
@@ -126,6 +128,26 @@ export interface Order {
   items: OrderItem[]
   createdAt: Date
   updatedAt: Date
+}
+
+// What a DRIVER receives from GET /api/orders — an allow-listed subset built by
+// orders.service.sanitizeOrderForDriver: enough to find the door and hand over
+// the right number of loaves, and nothing else. Deliberately NOT `Partial<Order>`
+// so the driver view can't accidentally read a money field that isn't there.
+export interface DriverOrder {
+  id: string
+  status: OrderStatus
+  client: {
+    name?: string
+    city?: string
+    address?: string
+    deliveryNotes?: string
+  }
+  items: Array<{
+    name?: string
+    quantity?: number
+    deliveredQuantity?: number
+  }>
 }
 
 // A client only ever supplies which product and how many — never a price.
@@ -611,11 +633,14 @@ export interface BakeryProfile {
   premixUpdatedBy?: string
   // Hourly labour rate (CAD) — drives auto-calculated weekly labour cost.
   labourRatePerHour: number
+  // IANA zone the bakery's wall-clock times (shift templates) are expressed in.
+  timezone: string
 }
 
 export interface UpdateBakeryProfileDTO {
   name?: string
   defaultCurrency?: string
+  timezone?: string
 }
 
 export interface InviteUserDTO {

@@ -88,19 +88,25 @@ function validateCreateProductBody(body: unknown): { errors: FieldError[]; data?
 export const productsRouter = Router()
 
 // Product prices are financial data. This router is all-authenticated because
-// staff need the catalog (the Production page reads loavesPerMix/bagType), but
-// they must not receive `prices` — the only price consumers are the New Order
+// non-managers need the catalog (the Production page reads loavesPerMix/bagType),
+// but they must not receive `prices` — the only price consumers are the New Order
 // drawer (owner/admin) and Settings → Products (owner). Fields set to
 // `undefined` are dropped from the JSON entirely, same trick as
 // orders.service.sanitizeOrderForStaff.
-function stripPricesForStaff<T extends { prices?: unknown }>(product: T, role?: string) {
-  return role === 'STAFF' ? { ...product, prices: undefined } : product
+//
+// Deliberately an ALLOW-list on role: only OWNER/ADMIN get prices. Checking for
+// `role === 'STAFF'` instead meant adding DRIVER silently handed prices to the
+// new role — any future role must opt in, not be remembered.
+const ROLES_ALLOWED_PRICES = ['OWNER', 'ADMIN']
+
+function stripPricesUnlessManager<T extends { prices?: unknown }>(product: T, role?: string) {
+  return ROLES_ALLOWED_PRICES.includes(role ?? '') ? product : { ...product, prices: undefined }
 }
 
 productsRouter.get('/', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const products = await productsService.getAll(SEEDED_BAKERY_ID)
-    res.json(products.map((p) => stripPricesForStaff(p, req.user?.role)))
+    res.json(products.map((p) => stripPricesUnlessManager(p, req.user?.role)))
   } catch (err) {
     next(err)
   }
@@ -112,7 +118,7 @@ productsRouter.get('/:id', async (req: Request, res: Response, next: NextFunctio
     if (!product) {
       return res.status(404).json({ error: `Product ${req.params.id} not found` })
     }
-    res.json(stripPricesForStaff(product, req.user?.role))
+    res.json(stripPricesUnlessManager(product, req.user?.role))
   } catch (err) {
     next(err)
   }

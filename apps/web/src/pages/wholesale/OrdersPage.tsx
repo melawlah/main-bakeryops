@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ChevronLeft, ChevronRight, MessageCircle, Wheat } from 'lucide-react'
+import { ArrowLeft, ChevronLeft, ChevronRight, List, MapPin, MessageCircle, Wheat } from 'lucide-react'
 import type { Order, OrderStatus, WhatsAppMessage } from '@bakeryops/shared'
 import AppLayout from '../../components/layout/AppLayout'
 import NewOrderDrawer from '../../components/orders/NewOrderDrawer'
@@ -22,6 +22,33 @@ const TABS: { key: TabKey; label: string; status?: OrderStatus }[] = [
   { key: 'fulfilled', label: 'Fulfilled', status: 'FULFILLED' },
   { key: 'cancelled', label: 'Cancelled', status: 'CANCELLED' },
 ]
+
+const VIEW_PREF_KEY = 'orders_view_preference'
+type OrdersView = 'list' | 'location'
+
+// Group confirmed orders by the client's city for a delivery-planning view.
+// Orders with no city fall into a "No location" bucket, kept last so the real
+// routes read first. Cities are sorted alphabetically; grouping is
+// case-insensitive so "saint john" and "Saint John" don't split.
+function groupByCity(orders: Order[]): Array<{ city: string; orders: Order[] }> {
+  const buckets = new Map<string, { city: string; orders: Order[] }>()
+  for (const order of orders) {
+    const raw = order.client?.city?.trim()
+    const key = raw ? raw.toLowerCase() : '\u0000no-location'
+    const existing = buckets.get(key)
+    if (existing) {
+      existing.orders.push(order)
+    } else {
+      buckets.set(key, { city: raw || 'No location', orders: [order] })
+    }
+  }
+  return [...buckets.values()].sort((a, b) => {
+    const aNone = a.city === 'No location'
+    const bNone = b.city === 'No location'
+    if (aNone !== bNone) return aNone ? 1 : -1
+    return a.city.localeCompare(b.city)
+  })
+}
 
 function truncate(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max)}…` : value
@@ -174,6 +201,10 @@ function OrdersPage() {
     return searchParams.get('status') === 'PENDING' ? 'needs_review' : 'all'
   })
 
+  // Persisted so a manager who plans deliveries by city keeps that view.
+  const [ordersView, setOrdersView] = useState<OrdersView>(() =>
+    localStorage.getItem(VIEW_PREF_KEY) === 'location' ? 'location' : 'list',
+  )
   const [newOrderOpen, setNewOrderOpen] = useState(false)
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
   const [selectedMessage, setSelectedMessage] = useState<WhatsAppMessage | null>(null)
@@ -269,6 +300,11 @@ function OrdersPage() {
   const visibleOrders = activeTabDef.status
     ? ordersInWeek.filter((o) => o.status === activeTabDef.status)
     : ordersInWeek
+
+  function selectView(view: OrdersView) {
+    setOrdersView(view)
+    localStorage.setItem(VIEW_PREF_KEY, view)
+  }
 
   function selectTab(tab: TabKey) {
     setActiveTab(tab)
@@ -422,6 +458,33 @@ function OrdersPage() {
         </div>
 
         <div>
+          {/* List / By location — owner+admin, Confirmed tab only. The other
+              tabs (Needs review, Fulfilled, Cancelled) stay flat lists. */}
+          {isAdmin && activeTab === 'confirmed' && !isLoading && !showEmpty && (
+            <div className="flex justify-end gap-1 pb-3 pt-1">
+              <button
+                type="button"
+                onClick={() => selectView('list')}
+                className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-xs ${
+                  ordersView === 'list' ? 'bg-espresso text-white' : 'bg-warm-dough text-espresso/60'
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                List
+              </button>
+              <button
+                type="button"
+                onClick={() => selectView('location')}
+                className={`flex items-center gap-1.5 rounded-full px-3 py-1 text-xs ${
+                  ordersView === 'location' ? 'bg-espresso text-white' : 'bg-warm-dough text-espresso/60'
+                }`}
+              >
+                <MapPin className="h-3.5 w-3.5" />
+                By location
+              </button>
+            </div>
+          )}
+
           {isLoading ? (
             <>
               <SkeletonRow />
@@ -456,6 +519,25 @@ function OrdersPage() {
                 />
               ),
             )
+          ) : isAdmin && activeTab === 'confirmed' && ordersView === 'location' ? (
+            groupByCity(visibleOrders).map((group) => (
+              <div key={group.city} className="mb-4">
+                <div className="flex items-baseline gap-2 border-b-2 border-espresso/15 pb-1 pt-2">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-espresso">{group.city}</h2>
+                  <span className="text-xs text-espresso/40">
+                    {group.orders.length} order{group.orders.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                {group.orders.map((order) => (
+                  <OrderRow
+                    key={order.id}
+                    order={order}
+                    onClick={() => setSelectedOrder(order)}
+                    showAmounts={isAdmin}
+                  />
+                ))}
+              </div>
+            ))
           ) : (
             visibleOrders.map((order) => (
               <OrderRow key={order.id} order={order} onClick={() => setSelectedOrder(order)} showAmounts={isAdmin} />

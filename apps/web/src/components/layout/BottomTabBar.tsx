@@ -35,6 +35,9 @@ const MANAGER_TABS: TabItem[] = [
 // sanitizes financial/contact data for staff). Staff have no extra pages
 // beyond these tabs, so their "More" drawer is empty and the button is hidden.
 // SOPs + Clock in/out are tabs inside the Staff page.
+// Drivers get the single Orders tab (their delivery manifest).
+const DRIVER_TABS: TabItem[] = [{ label: 'Orders', to: '/wholesale/orders', icon: ClipboardList }]
+
 const STAFF_TABS: TabItem[] = [
   { label: 'Orders', to: '/wholesale/orders', icon: ClipboardList },
   { label: 'Production', to: '/wholesale/production', icon: ChefHat },
@@ -54,7 +57,7 @@ const DRAWER_ITEMS: TabItem[] = [
 const SETTINGS_ITEM: TabItem = { label: 'Settings', to: '/wholesale/settings', icon: Settings }
 
 function BottomTabBar() {
-  const { isOwner, isAdmin: isOwnerOrAdmin } = useAuth()
+  const { isOwner, isAdmin: isOwnerOrAdmin, isDriver } = useAuth()
   const location = useLocation()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [reviewBadge, setReviewBadge] = useState(0)
@@ -82,7 +85,7 @@ function BottomTabBar() {
     }
   }, [location.pathname, isOwnerOrAdmin])
 
-  const tabs = isOwnerOrAdmin ? MANAGER_TABS : STAFF_TABS
+  const tabs = isOwnerOrAdmin ? MANAGER_TABS : isDriver ? DRIVER_TABS : STAFF_TABS
   // Staff have no extra pages beyond their tabs, so their "More" drawer is
   // empty and the More button is hidden.
   const drawerItems = isOwnerOrAdmin ? (isOwner ? [...DRAWER_ITEMS, SETTINGS_ITEM] : DRAWER_ITEMS) : []

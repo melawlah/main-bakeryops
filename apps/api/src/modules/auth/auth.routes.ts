@@ -12,7 +12,7 @@ import { requireAuth, requireOwner } from './auth.middleware.js'
 
 const INVALID_CREDENTIALS_MESSAGE = 'Invalid email or password'
 
-const USER_ROLES: UserRole[] = ['OWNER', 'ADMIN', 'STAFF']
+const USER_ROLES: UserRole[] = ['OWNER', 'ADMIN', 'STAFF', 'DRIVER']
 const PORTAL_VARIANTS: PortalVariant[] = ['retail', 'wholesale']
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 

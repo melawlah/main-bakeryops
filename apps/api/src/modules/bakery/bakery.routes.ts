@@ -21,7 +21,17 @@ bakeryRouter.get('/profile', async (req: Request, res: Response, next: NextFunct
   }
 })
 
-// PATCH /api/bakery/profile — update name and/or default currency.
+// A zone is valid if Intl accepts it — no need to ship a list that goes stale.
+function isValidTimezone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz })
+    return true
+  } catch {
+    return false
+  }
+}
+
+// PATCH /api/bakery/profile — update name, default currency and/or timezone.
 bakeryRouter.patch('/profile', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const b = (req.body ?? {}) as Record<string, unknown>
@@ -33,6 +43,13 @@ bakeryRouter.patch('/profile', async (req: Request, res: Response, next: NextFun
     if (b.defaultCurrency !== undefined && (typeof b.defaultCurrency !== 'string' || !CURRENCIES.includes(b.defaultCurrency))) {
       errors.push({ field: 'defaultCurrency', message: `Must be one of: ${CURRENCIES.join(', ')}` })
     }
+    // Validated against the runtime's own tz database rather than a hardcoded
+    // list — an invalid zone here would silently corrupt every future shift time.
+    if (b.timezone !== undefined) {
+      if (typeof b.timezone !== 'string' || !isValidTimezone(b.timezone)) {
+        errors.push({ field: 'timezone', message: 'Must be a valid IANA timezone (e.g. America/Moncton)' })
+      }
+    }
     if (errors.length > 0) {
       return res.status(400).json({ errors })
     }
@@ -40,6 +57,7 @@ bakeryRouter.patch('/profile', async (req: Request, res: Response, next: NextFun
     const profile = await bakeryService.updateProfile(req.user!.bakeryId, {
       name: typeof b.name === 'string' ? b.name.trim() : undefined,
       defaultCurrency: b.defaultCurrency as string | undefined,
+      timezone: b.timezone as string | undefined,
     })
     res.json(profile)
   } catch (err) {

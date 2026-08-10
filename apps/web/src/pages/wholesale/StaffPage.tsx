@@ -50,7 +50,7 @@ function StaffPage() {
 
         <div className="mt-6">
           {tab === 'schedule' && <ScheduleTab onToast={setToastMessage} />}
-          {tab === 'timesheets' && <TimesheetsTab />}
+          {tab === 'timesheets' && <TimesheetsTab onToast={setToastMessage} />}
           {tab === 'clock' && <ClockTab onToast={setToastMessage} />}
           {tab === 'sops' && <SOPsTab onToast={setToastMessage} />}
         </div>

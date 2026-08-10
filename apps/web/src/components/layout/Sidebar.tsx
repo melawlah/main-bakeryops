@@ -33,6 +33,9 @@ const MANAGER_MANAGE_NAV: NavItem[] = [
 
 // Staff navigation — only the pages they can access. Orders is available to
 // all authenticated users (the API sanitizes financial/contact data for staff).
+// A driver's whole job is today's delivery run — one page, read-only.
+const DRIVER_NAV: NavItem[] = [{ label: 'Orders', to: '/wholesale/orders', icon: ClipboardList }]
+
 const STAFF_NAV: NavItem[] = [
   { label: 'Orders', to: '/wholesale/orders', icon: ClipboardList },
   { label: 'Production', to: '/wholesale/production', icon: ChefHat },
@@ -76,7 +79,7 @@ function titleCase(value: string): string {
 }
 
 function Sidebar() {
-  const { user, isOwner, isAdmin: isOwnerOrAdmin } = useAuth()
+  const { user, isOwner, isAdmin: isOwnerOrAdmin, isDriver } = useAuth()
   const location = useLocation()
   const [collapsed, setCollapsed] = useState<boolean>(
     () => localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true',
@@ -145,7 +148,7 @@ function Sidebar() {
       </div>
 
       <nav className="flex flex-col gap-1 px-2">
-        {(isOwnerOrAdmin ? MANAGER_PRIMARY_NAV : STAFF_NAV).map((item) => (
+        {(isOwnerOrAdmin ? MANAGER_PRIMARY_NAV : isDriver ? DRIVER_NAV : STAFF_NAV).map((item) => (
           <NavRow
             key={item.to}
             item={item}

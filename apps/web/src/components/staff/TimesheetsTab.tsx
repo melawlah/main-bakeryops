@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import type { WeeklyHours } from '@bakeryops/shared'
+import type { TeamMemberWithClock, WeeklyHours } from '@bakeryops/shared'
+import { useAuth } from '../../context/AuthContext'
 import { apiClient } from '../../lib/api'
 import { addWeeks, formatWeekRange, getMostRecentMonday } from '../../utils/week'
 
@@ -19,15 +20,60 @@ function clockBadge(clockIn?: Date, clockOut?: Date): { label: string; className
   return { label: '— no clock', className: 'text-espresso/30' }
 }
 
-function TimesheetsTab() {
+// "YYYY-MM-DDTHH:mm" in local time — the format <input type="datetime-local">
+// requires. Built from local getters so the control shows the manager's clock.
+function toDateTimeLocal(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function TimesheetsTab({ onToast }: { onToast?: (m: string) => void }) {
+  const { isAdmin } = useAuth()
   const [weekStart, setWeekStart] = useState<Date>(() => getMostRecentMonday())
   const [hours, setHours] = useState<WeeklyHours[] | null>(null)
+  // Who is currently clocked in — /hours has no live status, /team does.
+  const [team, setTeam] = useState<TeamMemberWithClock[]>([])
+  const [manualFor, setManualFor] = useState<string | null>(null)
+  const [manualTime, setManualTime] = useState('')
+  const [isSavingManual, setIsSavingManual] = useState(false)
   const weekIso = useMemo(() => weekStart.toISOString(), [weekStart])
 
   const load = useCallback(async () => {
     const data = await apiClient.get<WeeklyHours[]>(`/api/staff/hours?weekOf=${weekIso}`)
     setHours(data)
-  }, [weekIso])
+    // Only owners/admins can read /team (and only they get the button).
+    if (isAdmin) {
+      try {
+        setTeam(await apiClient.get<TeamMemberWithClock[]>('/api/staff/team'))
+      } catch {
+        setTeam([])
+      }
+    }
+  }, [weekIso, isAdmin])
+
+  function openManual(userId: string) {
+    setManualFor(userId)
+    // Default to now; the manager edits it to when they actually left.
+    setManualTime(toDateTimeLocal(new Date()))
+  }
+
+  async function saveManualClockOut(userId: string, userName: string) {
+    if (!manualTime) return
+    setIsSavingManual(true)
+    try {
+      await apiClient.post('/api/staff/clock/manual-out', {
+        userId,
+        clockOutTime: new Date(manualTime).toISOString(),
+      })
+      setManualFor(null)
+      await load()
+      onToast?.(`${userName} clocked out`)
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : 'Could not clock out. Try again.')
+    } finally {
+      setIsSavingManual(false)
+    }
+  }
 
   useEffect(() => {
     load()
@@ -107,10 +153,56 @@ function TimesheetsTab() {
         <div className="mt-4 flex flex-col gap-3">
           {hours.map((person) => (
             <div key={person.userId} className="rounded-xl border border-espresso/10 bg-white p-4">
-              <div className="flex items-baseline justify-between">
+              <div className="flex items-baseline justify-between gap-3">
                 <div className="font-medium text-espresso">{person.userName}</div>
-                <div className="text-sm text-espresso/50">Total: {person.totalHours} hrs this week</div>
+                <div className="flex items-baseline gap-3">
+                  <div className="text-sm text-espresso/50">Total: {person.totalHours} hrs this week</div>
+                  {isAdmin && team.find((m) => m.id === person.userId)?.isClockedIn && manualFor !== person.userId && (
+                    <button
+                      type="button"
+                      onClick={() => openManual(person.userId)}
+                      className="shrink-0 text-xs text-espresso/40 transition-colors hover:text-brick-oven"
+                    >
+                      Manual clock out
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {manualFor === person.userId && (
+                <div className="mt-3 rounded-lg bg-warm-dough p-3">
+                  <p className="text-sm font-medium text-espresso">Manual clock out — {person.userName}</p>
+                  <label className="mt-2 block text-xs text-espresso/50" htmlFor={`mco-${person.userId}`}>
+                    Actual clock out time
+                  </label>
+                  <input
+                    id={`mco-${person.userId}`}
+                    type="datetime-local"
+                    value={manualTime}
+                    max={toDateTimeLocal(new Date())}
+                    onChange={(e) => setManualTime(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-espresso/10 bg-white px-3 py-2 text-sm text-espresso outline-none focus:border-brick-oven/50 sm:w-64"
+                  />
+                  <div className="mt-3 flex items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={isSavingManual || !manualTime}
+                      onClick={() => saveManualClockOut(person.userId, person.userName)}
+                      className="min-h-11 rounded-lg bg-brick-oven px-4 text-sm font-medium text-white disabled:opacity-50"
+                    >
+                      {isSavingManual ? 'Saving...' : 'Save'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingManual}
+                      onClick={() => setManualFor(null)}
+                      className="px-3 py-2 text-sm text-espresso/50 hover:text-espresso"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
               {person.shifts.length === 0 ? (
                 <p className="mt-2 text-sm text-espresso/30">No shifts this week</p>
               ) : (

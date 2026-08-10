@@ -5,6 +5,7 @@ import ForgotPasswordPage from './pages/ForgotPasswordPage'
 import ResetPasswordPage from './pages/ResetPasswordPage'
 import WholesaleDashboard from './pages/wholesale/WholesaleDashboard'
 import OrdersPage from './pages/wholesale/OrdersPage'
+import DriverManifest from './pages/wholesale/DriverManifest'
 import ClientsPage from './pages/wholesale/ClientsPage'
 import InventoryPage from './pages/wholesale/InventoryPage'
 import ProductionPage from './pages/wholesale/ProductionPage'
@@ -13,8 +14,18 @@ import SettingsPage from './pages/wholesale/SettingsPage'
 import StaffPage from './pages/wholesale/StaffPage'
 import NotFoundPage from './pages/NotFoundPage'
 import ProtectedRoute from './components/ProtectedRoute'
+import { useAuth } from './context/AuthContext'
 import InstallPrompt from './components/ui/InstallPrompt'
 import IOSInstallBanner from './components/ui/IOSInstallBanner'
+
+// Drivers get the delivery manifest at /wholesale/orders instead of the full
+// orders page. Split at the route rather than inside OrdersPage so a driver
+// never runs that page's hooks (its week bucketing and its WhatsApp
+// review-queue fetch are irrelevant, and the latter isn't a driver's business).
+function OrdersRoute() {
+  const { isDriver } = useAuth()
+  return isDriver ? <DriverManifest /> : <OrdersPage />
+}
 
 function App() {
   return (
@@ -77,7 +88,7 @@ function App() {
         path="/wholesale/orders"
         element={
           <ProtectedRoute>
-            <OrdersPage />
+            <OrdersRoute />
           </ProtectedRoute>
         }
       />
