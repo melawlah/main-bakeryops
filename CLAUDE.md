@@ -8,6 +8,48 @@ every decision made, every `TODO:` left in the code, and what to tackle
 next. It's updated at the end of each work session rather than kept
 per-session, so treat it as the current source of truth, not a changelog.
 
+## 2026-08-10 session (part 27): Railway build failed on missing @types (omit=dev)
+
+One-line fix, but the reasoning matters. The Railway build failed with
+`TS7016: Could not find a declaration file for module 'express'`.
+
+**Mechanism**: Nixpacks sets `NODE_ENV=production` for the build; npm turns that
+into `omit=dev` (the `npm warn config production` lines in the log), so
+devDependencies — where every `@types/*` lives — were skipped, and `build:api`
+runs `tsc`. Confirmed locally: `NODE_ENV=production npm config get omit` → `dev`.
+
+**Fix**: `[phases.install]` is now
+`npm install --include=dev --ignore-scripts` (`--include=dev` overrides
+`omit=dev`; verified `npm config get omit --include=dev` → empty).
+
+**Why not move `@types/*` into `dependencies`** (the other obvious fix, and the
+one first proposed): it works today, but only by accident. Under `omit=dev` the
+`tsc` binary survives *purely because* `prisma`/`@prisma/client` — runtime deps —
+pull `typescript` in transitively. Nothing guarantees that, and if it ever stops
+the build breaks again with a different error. The @types list is also easy to
+get wrong: six are missing under `omit=dev` (express, cors, jsonwebtoken,
+bcryptjs, web-push, **ioredis**), and `@types/node` is NOT among them (it arrives
+transitively). One flag covers all of them plus any future build-time devDep.
+Trade-off accepted: the runtime image keeps the dev packages, since Nixpacks
+doesn't prune after build — image size, not correctness.
+
+**Verified on a clean `git archive` checkout** (no node_modules), under
+`NODE_ENV=production`, running the exact nixpacks phases:
+- Old command → reproduced the real failure (`TS7016` on express/cors/etc.).
+- New command → all seven @types present; `db:generate` OK; `build:api` **exit 0**;
+  `apps/api/dist/index.js` emitted; `@bakeryops/shared` still fully **erased**
+  from `dist/` (the part-20 no-runtime-dependency invariant holds).
+- Start-command binaries resolve too: `db:migrate` reaches a `DATABASE_URL`
+  complaint rather than "command not found", and `node dist/index.js` loads its
+  whole module graph.
+
+**Found while testing, not fixed**: `lib/resend.js` constructs the Resend client
+at *import* time and throws `Missing API key` if `RESEND_API_KEY` is unset — which
+happens **before** `index.ts`'s friendly fail-fast env check can report anything.
+If that var is ever missing on Railway the boot failure will be an opaque stack
+trace rather than the intended "missing env vars" message. Worth folding
+`RESEND_API_KEY` into the startup check, or constructing the client lazily.
+
 ## 2026-08-10 session (part 26): the production timezone bug, DRIVER role, manual clock-out, location grouping
 
 Six things, but the important one is the first: **shift times were three hours

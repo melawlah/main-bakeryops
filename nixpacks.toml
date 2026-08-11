@@ -13,6 +13,29 @@
 # The API imports `@bakeryops/shared` for TYPES ONLY (erased at compile), so
 # `dist/` has no runtime dependency on it — only the build needs it resolvable.
 #
+# `--include=dev` is REQUIRED, and its absence is what broke the build.
+# Nixpacks sets NODE_ENV=production for the build, and npm turns that into
+# `omit=dev` (hence the `npm warn config production` lines in the logs), so
+# devDependencies were skipped — and `build:api` runs `tsc`, which needs the
+# @types/* packages that live there. Reproduced on a clean checkout with
+# `NODE_ENV=production npm install --ignore-scripts`, which fails with:
+#   TS7016: Could not find a declaration file for module 'express'
+# Verify the mechanism with:
+#   NODE_ENV=production npm config get omit                -> dev
+#   NODE_ENV=production npm config get omit --include=dev  -> (empty)
+#
+# Chosen over moving the @types/* into `dependencies`, which also works today
+# but only by luck: `tsc` itself survives an omit=dev install purely because
+# `prisma`/`@prisma/client` (runtime deps) happen to pull `typescript` in
+# transitively. Nothing guarantees that, and the day it stops the build breaks
+# again with a different error. Six @types are missing under omit=dev
+# (express, cors, jsonwebtoken, bcryptjs, web-push, ioredis) — easy to enumerate
+# incompletely, whereas this flag covers them and any future build-time devDep.
+#
+# Trade-off: the runtime image keeps the dev packages (Nixpacks doesn't prune
+# after build). That costs image size, not correctness; add a prune step if it
+# ever matters.
+#
 # Redis (BullMQ) and Postgres are Railway plugins; their connection strings
 # arrive as REDIS_URL / DATABASE_URL (see ENVIRONMENT.md). openssl is included
 # for Prisma's query engine.
@@ -21,7 +44,7 @@
 nixPkgs = ["nodejs_20", "openssl"]
 
 [phases.install]
-cmds = ["npm install --ignore-scripts"]
+cmds = ["npm install --include=dev --ignore-scripts"]
 
 # Run prisma/tsc via the workspace scripts (npm run … --workspace apps/api).
 # The prisma binary is only in apps/api/node_modules/.bin (npm doesn't hoist
