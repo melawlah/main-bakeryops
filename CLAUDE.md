@@ -8,6 +8,99 @@ every decision made, every `TODO:` left in the code, and what to tackle
 next. It's updated at the end of each work session rather than kept
 per-session, so treat it as the current source of truth, not a changelog.
 
+## 2026-08-11 session (part 28): the "stuck on Assigning…" and "no notification jobs" bugs were ONE bug
+
+Reported as two separate production bugs. They are the same defect, and the
+proposed fix for the first one could not have worked.
+
+### Root cause: an unreachable Redis made the assign request hang forever
+`lib/redis.ts` used one ioredis connection with `maxRetriesPerRequest: null`
+(mandatory for BullMQ) and ioredis's default `enableOfflineQueue: true`. Together
+those mean a command issued while disconnected is **buffered indefinitely** — it
+neither succeeds nor rejects. So in production, with Redis unreachable:
+
+1. `assignShift` writes the `StaffAssignment` row — **committed**.
+2. `scheduleForAssignment` → `queue.add()` **never settles**.
+3. `assignShift` never returns → the POST **never responds**.
+4. The frontend's `await apiClient.post(...)` never resolves → `pendingCell`
+   stays set → **"Assigning…" forever**, and the part-24 "render from the POST
+   response" code never runs because there is no response.
+5. A reload shows the assignment, because step 1 succeeded.
+
+That single mechanism produces **every** reported symptom of both bugs: the stuck
+spinner, "saves to the DB but the UI doesn't update", the reload-fixes-it, and
+the empty `ShiftNotificationJob` table. Wrapping the call in try/catch never
+helped because a pending promise is not a thrown error.
+
+**Measured against production before fixing**: `GET /api/staff/shifts` 0.33s and
+`GET /api/orders` 0.22s, while `POST /schedule/:id/assign` ran **60s with no
+response** (curl exit 28). The row was in the DB afterwards with **0** notification
+jobs. Test row removed afterwards.
+
+**Note the part-26 correction**: I attributed production's empty job table purely
+to past-dated shifts. That was true of the rows I looked at *then*, but a
+future-dated assignment made on 2026-08-11 also produced zero jobs — so there was
+a second, real cause underneath, and this is it.
+
+### The fix
+- **Two Redis connections** (`lib/redis.ts`), configured differently on purpose:
+  the **producer** gets `enableOfflineQueue: false` so `add()` rejects instead of
+  buffering; the **worker/QueueEvents** keeps buffering enabled, which is correct
+  for a background consumer riding out blips. They are also separate sockets
+  because the worker issues blocking commands that would stall the producer's.
+- **A readiness pre-check** in `scheduleForAssignment`: `enableOfflineQueue:false`
+  alone is NOT enough, because BullMQ's `add()` first awaits `waitUntilReady()`,
+  which blocks on the *connection* rather than dispatching a command — so the
+  offline-queue setting never gets a say. Measured: timeout-only = **5.03s** per
+  assign with Redis down; with the status check = **0.018s**.
+- **Every Redis touch is time-bounded** (`withTimeout`, 5s) as a backstop, so no
+  future change can reintroduce an unbounded wait.
+- **`cancelForAssignment` hardened**: removals are per-job try/caught and skipped
+  entirely when Redis is down, and the DB rows are marked `cancelled` regardless.
+  Previously a throw skipped the `updateMany`, stranding rows at `scheduled` for
+  an assignment that no longer existed.
+- **`/health` now reports Redis** (`{producer, worker, target}`, credentials
+  stripped) — this outage was invisible from outside the container. Plus
+  connect/ready/error/close logging per connection, the requested
+  `[ShiftNotifications] Scheduling for assignment …` line, and a worker-ready log.
+- **Client-side bound** (`lib/api.ts`): every request now has a 30s
+  `AbortController` timeout. The UI must never freeze on a server that accepts a
+  request and never answers, whatever the cause.
+
+### On the proposed 500ms delay — deliberately not added
+The brief asked for `await new Promise(r => setTimeout(r, 500))` before
+refetching. It would not have fixed anything: the code after `await
+apiClient.post(...)` never executed at all, so no amount of delay-then-refetch
+would run. There is also no commit race to wait out — the POST doesn't resolve
+until Prisma has committed, and the slot has rendered from the POST response
+since part 24. Adding it would have slowed every assignment while leaving the bug
+untouched. (The brief's names — `handleAssign`, `refetchSchedule`,
+`closeAllDropdowns`, `setAssigningSlot`, "StaffPage.tsx Schedule tab" — don't
+exist; the real code is `assign()` in `components/staff/ScheduleTab.tsx`.)
+
+### Verified
+- All three workspaces `tsc --noEmit` clean; both apps build.
+- **Redis DOWN** (API started against a dead port, reproducing production):
+  `/health` reports `producer: reconnecting`; assign returns **201 in 0.018s**
+  instead of hanging; the log names the cause
+  (`Redis is reconnecting — … Check REDIS_URL … (see /health)`).
+- **Redis UP**: `/health` reports both connections `ready`; assign **201 in
+  0.038s** creating exactly **3** jobs (19:30Z / 03:45Z / 04:00Z — correct ADT
+  offsets) and **3** BullMQ delayed jobs; remove returns **204 in 0.016s**,
+  flipping all 3 to `cancelled` and clearing Redis to 0.
+- Local dev DB reseeded pristine; Redis queue keys cleared.
+- **Still not verified in a browser** — the Chrome extension remains
+  disconnected, so the UI behaviour is inferred from the (now bounded) API
+  timings rather than observed.
+
+### Outstanding for the operator
+Production Redis was unreachable at the time of this fix. The code now degrades
+loudly instead of hanging, but **reminders still won't schedule until REDIS_URL
+points at a reachable Redis**. After deploying, check `GET /health` → `redis`:
+both connections should read `ready`. If they read `reconnecting`/`end`, the
+Redis service isn't linked or REDIS_URL is wrong — the `target` field shows what
+the API is actually dialling.
+
 ## 2026-08-10 session (part 27): Railway build failed on missing @types (omit=dev)
 
 One-line fix, but the reasoning matters. The Railway build failed with
@@ -2688,6 +2781,9 @@ but is no longer imported by `App.tsx`.)
 - `src/components/staff/SOPsTab.tsx` — SOP reordering is via the manual
   "Order" number field, not drag-and-drop (brief's allowed escape hatch).
   `PATCH /api/sops/reorder` exists and works, ready for a drag UI later.
+- `src/lib/api.ts` (part 28) — every request is bounded by a 30s
+  `AbortController` timeout, so a server that accepts a request and never
+  responds surfaces as a recoverable error rather than a frozen button.
 - `src/lib/api.ts` + `src/context/AuthContext.tsx` (part 26) — `ApiError` carries
   the HTTP status (0 = transport failure). Session restore discards the token
   **only on 401/403**; previously any failure (offline, 5xx) destroyed a valid
@@ -2839,6 +2935,18 @@ but is no longer imported by `App.tsx`.)
 - `apps/web/src/main.tsx` — registers the Workbox SW via `registerSW`
   (`virtual:pwa-register`, part 17, `autoUpdate`); push handlers are in
   `public/sw-push.js`. PWA is complete (manifest + offline shell).
+- `src/lib/redis.ts` + `src/lib/queues.ts` (part 28) — TWO connections on
+  purpose. Producer: `enableOfflineQueue: false` (reject, never buffer). Worker +
+  QueueEvents: buffering enabled (a consumer should ride out blips). **Never put
+  the producer on a buffering connection**: with `maxRetriesPerRequest: null`
+  that makes `queue.add()` hang forever rather than fail, which took down the
+  assign endpoint in production. `redisStatus()` feeds `/health`.
+- `src/modules/staff/shiftNotifications.service.ts` (part 28) — checks
+  `redis.status !== 'ready'` up front (BullMQ's `add()` awaits
+  `waitUntilReady()`, so the offline-queue setting alone doesn't make it fail
+  fast), and bounds every Redis call with `withTimeout`. `cancelForAssignment`
+  always marks rows cancelled even when the queue can't be reached — the queued
+  BullMQ jobs may then still fire, which is logged.
 - `src/lib/shiftTime.ts` (part 26) — the ONLY place shift wall-clock → instant
   conversion should happen. Dependency-free on purpose: importing
   `staff.service.ts` pulls in Prisma/Redis/WhatsApp and hangs a test process.

@@ -1,10 +1,10 @@
 import { Worker, type Job } from 'bullmq'
 import type { ShiftNotificationType } from '@bakeryops/shared'
-import { redis } from '../lib/redis.js'
 import { SHIFT_NOTIFICATIONS_QUEUE } from '../lib/queues.js'
 import { prisma } from '../lib/prisma.js'
 import { whatsappService } from '../modules/whatsapp/index.js'
 import { notificationsService } from '../modules/notifications/index.js'
+import { redisSubscriber } from '../lib/redis.js'
 
 interface ShiftNotificationJobData {
   assignmentId: string
@@ -77,8 +77,19 @@ export const shiftNotificationWorker = new Worker<ShiftNotificationJobData>(
       throw error
     }
   },
-  { connection: redis },
+  // The worker blocks on Redis (BRPOPLPUSH) and must survive reconnects, so it
+  // runs on the buffering connection — never the producer's fail-fast one, whose
+  // whole purpose is to reject rather than wait.
+  { connection: redisSubscriber },
 )
+
+shiftNotificationWorker.on('ready', () => {
+  console.log('[worker] shift-notification worker ready (listening for jobs)')
+})
+
+shiftNotificationWorker.on('error', (err) => {
+  console.error('[worker] shift-notification worker error:', err.message)
+})
 
 shiftNotificationWorker.on('failed', (job, err) => {
   console.error(`[worker] shift notification failed for job ${job?.id}:`, err)

@@ -18,6 +18,7 @@ import { notificationsRouter, notificationsPublicRouter } from './modules/notifi
 import { quickbooksRouter, quickbooksPublicRouter } from './modules/quickbooks/index.js'
 // Importing the worker registers + starts the BullMQ shift-notification worker.
 import { shiftNotificationWorker } from './workers/shiftNotifications.worker.js'
+import { redisStatus } from './lib/redis.js'
 
 // --- Environment ---
 // Fail fast at boot if any critical env var is missing, with one clear message
@@ -205,10 +206,16 @@ app.use('/api/quickbooks', requireAuth, requireOwner, quickbooksRouter)
 // round-trip) so it stays fast and can't be dragged down by a slow backing
 // service; it reports only that the HTTP process is up.
 app.get('/health', (_req: Request, res: Response) => {
+  // `redis` is reported because an unreachable Redis is otherwise invisible from
+  // outside the container — it silently stopped every shift notification from
+  // being scheduled in production. Expect "ready" on both connections; anything
+  // else (connecting / reconnecting / end) means REDIS_URL is wrong or the
+  // Redis service isn't linked. Status only, no credentials.
   res.status(200).json({
     status: 'ok',
     timestamp: new Date().toISOString(),
     environment: NODE_ENV,
+    redis: redisStatus(),
   })
 })
 
