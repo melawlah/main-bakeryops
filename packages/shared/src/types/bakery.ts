@@ -445,6 +445,8 @@ export interface CostOfGoodsLineItem {
   totalCost: number
 }
 
+export type CogsSource = 'production' | 'fulfilled' | 'confirmed'
+
 export interface WeeklyPnL {
   weekOf: Date
   revenue: number
@@ -455,6 +457,11 @@ export interface WeeklyPnL {
   costOfGoodsActual: number
   costOfGoodsProjected: number
   cogsIsActual: boolean
+  // Where the COGS figure came from, so the page can label an estimate as one:
+  //   production — mixes completed in this week's runs (the real cost)
+  //   fulfilled  — inferred from delivered quantities (a close estimate)
+  //   confirmed  — inferred from ordered quantities (pre-delivery estimate)
+  cogsSource?: CogsSource
   grossProfit: number
   grossMarginPercent: number
   operatingCosts: OperatingCostLineItem[]

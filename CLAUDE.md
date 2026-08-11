@@ -8,6 +8,80 @@ every decision made, every `TODO:` left in the code, and what to tackle
 next. It's updated at the end of each work session rather than kept
 per-session, so treat it as the current source of truth, not a changelog.
 
+## 2026-08-11 session (part 29): COGS falls back to fulfilled orders; short AI advisory; Costs tab verified
+
+### COGS from fulfilled orders (task 1)
+`calculateCostOfGoods` had exactly two sources: mixes from completed production
+runs, else mixes implied by **CONFIRMED** orders. Once a week's orders were all
+fulfilled there were no confirmed orders left, so COGS fell to **$0** and the
+page showed a 100% gross margin — which is what made reporting look broken.
+
+New preference order: **production run → fulfilled orders → confirmed orders**,
+with the fulfilled path using `deliveredQuantity ?? quantity` so a short delivery
+costs what was actually baked out the door. `CostOfGoodsBucket.source` and
+`WeeklyPnL.cogsSource` (`'production' | 'fulfilled' | 'confirmed'`) carry that
+through to the UI, which now labels the estimate honestly instead of always
+saying "projected from confirmed orders".
+
+**Two deliberate deviations from the brief:**
+1. **Scoped by `createdAt`, not `updatedAt`.** The brief queried fulfilled orders
+   by `updatedAt`, but revenue comes from `fulfilledOrdersForWeek`, which uses
+   `createdAt`. COGS must share the revenue window or gross profit subtracts one
+   week's cost from another week's income. `updatedAt` also moves whenever an
+   order is touched (recording delivered quantities, a QuickBooks sync), which
+   would silently drag old orders into this week's costs.
+2. **Loaves are aggregated per product across all orders before dividing into
+   mixes.** The old code did `Math.ceil(quantity / loavesPerMix)` per order line,
+   so three 10-loaf orders of a 24-per-mix product counted as 3 mixes instead of
+   2 — inflating COGS ~50% on weeks with many small orders. You bake one batch of
+   Agege for the week, not a part-mix per customer. (The brief's own snippet
+   aggregates this way; it just doesn't call out that it's a fix.)
+
+### Shorter AI advisory (task 2)
+Replaced the "3–4 flowing paragraphs" prompt with the requested
+**This week / Actions / Watch** format, → bullets, under 200 words, and dropped
+`max_tokens` 1000 → 600. The prompt now also names the product range and passes
+revenue-vs-last-week plus a note when COGS is an estimate, so the model can't
+present an inferred figure as measured.
+**Deviation**: kept the existing `AI_DISCLAIMER` constant rather than the brief's
+shorter wording, so the AI and the no-key fallback path end with the same
+disclaimer. It costs ~45 of the 200 words.
+
+**The Anthropic account has credits again** — for the first time since part 10,
+AI analysis actually ran rather than falling back. Real output: all three
+sections, 10 arrow bullets, **199 words**, disclaimer intact, no paragraphs.
+
+### Costs tab (task 3) — verified, nothing was broken
+Exercised the full flow through the API: add *Vehicle insurance* / other / $45 →
+**201**, appears in the list; edit to $50 → **200**, persisted; it
+auto-populated $50 into a fresh week while active; deactivate → **204**, gone
+from the list, row soft-deleted (`isActive: false`, not destroyed), and **0**
+operating-cost rows on the next regeneration. No code changes were needed.
+Note the field is **`defaultAmount`**, not `amount` — the drawer and the API
+already agree on that; only my first probe used the wrong name.
+
+### Verified
+- All three workspaces `tsc --noEmit` clean; both apps build.
+- **COGS, confirmed path**: 290/45/40/40 loaves at 24 per mix → 13+2+2+2 = **19
+  mixes**, and the report's Flour line read **190 kg** (19 × 10 kg/mix). Exact.
+- **COGS, fulfilled path**: after fulfilling those orders and short-delivering
+  Agege (290 ordered → 260 delivered), the report read `cogsSource: 'fulfilled'`
+  with Flour **170 kg = 17 mixes** — i.e. computed from *delivered*, not ordered
+  (ordered would have been 190 kg / 19 mixes). Revenue $1745, COGS $728.70,
+  gross margin **58.2%** instead of the previous 100%.
+- Local dev DB reseeded pristine; Redis queue keys cleared.
+- **Production cached `WeekReport` rows deleted** (2 rows) as requested.
+- **Not verified in a browser** — the Chrome extension is still disconnected, so
+  the new COGS source labels and the Costs tab UI are typecheck/build-clean with
+  curl-proven APIs, but were not eyeballed.
+
+### Ordering caveat for the operator
+The cached-report deletion only takes effect against **deployed** code. These
+changes are not deployed yet (the push still fails — see below), so the next
+reporting page load will regenerate from the *current* production build and
+re-cache a report without the COGS fallback. **Re-run the WeekReport deletion
+after deploying**, then regenerate.
+
 ## 2026-08-11 session (part 28): the "stuck on Assigning…" and "no notification jobs" bugs were ONE bug
 
 Reported as two separate production bugs. They are the same defect, and the
@@ -2870,6 +2944,16 @@ but is no longer imported by `App.tsx`.)
   deducted per mix (a run isn't tied to a specific product). Refine to
   deduct packaging against each product's own mix count when that data
   exists.
+- `src/modules/reporting/reporting.service.ts` (part 29) — COGS source order is
+  production run → fulfilled orders (`deliveredQuantity ?? quantity`) → confirmed
+  orders, surfaced as `WeeklyPnL.cogsSource`. Order queries are scoped by
+  **`createdAt`** to match `fulfilledOrdersForWeek`, which revenue uses — do not
+  switch either to `updatedAt` without changing both, or gross profit compares
+  different weeks. Loaves are aggregated per product *before* dividing into
+  mixes; per-line `Math.ceil` over-counts. The AI prompt is now a fixed
+  This week / Actions / Watch format under 200 words (`max_tokens` 600), and the
+  Anthropic account has credits again as of this session, so the live path runs
+  rather than the fallback.
 - `src/modules/reporting/reporting.service.ts` — cost of goods is now
   **real** (part 11): `calculateCostOfGoods` sums completed-run mixes ×
   per-mix quantity × `Ingredient.unitCost`, and `computeReportData` builds

@@ -10,6 +10,7 @@ import type {
   RevenueTrendPoint,
   WeeklyPnL,
   WeekReportData,
+  CogsSource,
 } from '@bakeryops/shared'
 import { prisma } from '../../lib/prisma.js'
 import { resend, RESEND_FROM_EMAIL } from '../../lib/resend.js'
@@ -22,22 +23,39 @@ interface CostOfGoodsBucket {
   total: number
   mixes: number
   hasData: boolean
+  // Where the mix count came from, so the UI can say so honestly:
+  //   production — mixes actually completed in runs this week (the real figure)
+  //   fulfilled  — derived from what was delivered (a good estimate)
+  //   confirmed  — derived from what was ordered (an estimate, pre-delivery)
+  source?: CogsSource
 }
 
 // Cost of goods for a week, both ways:
 //   actual    — from mixes completed in production runs this week
-//   projected — from mixes needed to fill this week's CONFIRMED orders
-// Both scale the per-mix recipe (× unit costs) by a mix count; the projected
-// mix count is Math.ceil(quantity / loavesPerMix) summed over confirmed order
-// items. Ingredients with no unitCost / trackStock:false are skipped.
+//   projected — from mixes implied by this week's orders, preferring FULFILLED
+//               (delivered quantities) and falling back to CONFIRMED (ordered)
+// Both scale the per-mix recipe (× unit costs) by a mix count. Ingredients with
+// no unitCost, or with trackStock:false, are skipped — so a missing supplier
+// price understates COGS visibly (line absent) rather than silently as $0.
 async function calculateCostOfGoods(
   bakeryId: string,
   weekStart: Date,
   weekEnd: Date,
 ): Promise<{ actual: CostOfGoodsBucket; projected: CostOfGoodsBucket }> {
-  const [completedRuns, confirmedOrders, mixIngredients] = await Promise.all([
+  const [completedRuns, fulfilledOrders, confirmedOrders, mixIngredients] = await Promise.all([
     prisma.productionRun.findMany({
       where: { bakeryId, status: 'COMPLETED', completedAt: { gte: weekStart, lt: weekEnd } },
+    }),
+    // Scoped by createdAt, matching `fulfilledOrdersForWeek` — which is what
+    // revenue is computed from. COGS MUST use the same window as the revenue it
+    // is subtracted from, or gross profit compares a cost from one week against
+    // income from another. (This is why the fulfilled query below doesn't key
+    // off `updatedAt`: that moves whenever an order is edited — recording
+    // delivered quantities, a QuickBooks sync — which would drag old orders
+    // into this week's costs while their revenue stayed in the old one.)
+    prisma.order.findMany({
+      where: { bakeryId, deletedAt: null, status: 'FULFILLED', createdAt: { gte: weekStart, lt: weekEnd } },
+      include: { items: { include: { product: true } } },
     }),
     prisma.order.findMany({
       where: { bakeryId, deletedAt: null, status: 'CONFIRMED', createdAt: { gte: weekStart, lt: weekEnd } },
@@ -47,15 +65,51 @@ async function calculateCostOfGoods(
   ])
 
   const actualMixes = completedRuns.reduce((sum, run) => sum + run.mixesCompleted, 0)
-  const projectedMixes = confirmedOrders.reduce(
-    (sum, order) =>
-      sum +
-      order.items.reduce((itemSum, item) => {
-        const perMix = item.product?.loavesPerMix ?? 24
-        return itemSum + Math.ceil(item.quantity / perMix)
-      }, 0),
-    0,
-  )
+
+  // Mixes needed for a set of orders. Loaves are totalled **per product across
+  // every order first**, and only then divided into mixes — you bake one batch
+  // of Agege for the whole week, not a part-mix per customer. The previous
+  // per-item `Math.ceil` rounded up once per line, so three 10-loaf orders of a
+  // 24-per-mix product counted as 3 mixes instead of 2, inflating COGS by ~50%
+  // on weeks with many small orders.
+  type OrderLike = { items: Array<{ productId: string; quantity: number; deliveredQuantity: number | null; product: { loavesPerMix: number } | null }> }
+  function mixesForOrders(orders: OrderLike[], useDelivered: boolean): number {
+    const loavesByProduct = new Map<string, { loaves: number; loavesPerMix: number }>()
+    for (const order of orders) {
+      for (const item of order.items) {
+        // For fulfilled orders prefer what was actually delivered; fall back to
+        // what was ordered when no delivered quantity has been recorded.
+        const quantity = useDelivered ? (item.deliveredQuantity ?? item.quantity) : item.quantity
+        const entry = loavesByProduct.get(item.productId) ?? {
+          loaves: 0,
+          loavesPerMix: item.product?.loavesPerMix ?? 24,
+        }
+        entry.loaves += quantity
+        loavesByProduct.set(item.productId, entry)
+      }
+    }
+    let mixes = 0
+    for (const { loaves, loavesPerMix } of loavesByProduct.values()) {
+      if (loaves > 0) mixes += Math.ceil(loaves / Math.max(1, loavesPerMix))
+    }
+    return mixes
+  }
+
+  // Preference order: what was actually baked → what was actually delivered →
+  // what was ordered. Before this, a week with no production run and no
+  // confirmed orders (because they had all been fulfilled) reported $0 COGS and
+  // therefore a 100% gross margin, which is what made the reporting page look
+  // broken.
+  let projectedMixes = 0
+  let projectedSource: CogsSource = 'confirmed'
+  if (fulfilledOrders.length > 0) {
+    projectedMixes = mixesForOrders(fulfilledOrders as OrderLike[], true)
+    projectedSource = 'fulfilled'
+  }
+  if (projectedMixes === 0) {
+    projectedMixes = mixesForOrders(confirmedOrders as OrderLike[], false)
+    projectedSource = 'confirmed'
+  }
 
   function bucket(mixes: number): CostOfGoodsBucket {
     const lineItems: CostOfGoodsLineItem[] = mixIngredients
@@ -81,7 +135,10 @@ async function calculateCostOfGoods(
     }
   }
 
-  return { actual: bucket(actualMixes), projected: bucket(projectedMixes) }
+  return {
+    actual: { ...bucket(actualMixes), source: 'production' },
+    projected: { ...bucket(projectedMixes), source: projectedSource },
+  }
 }
 
 const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL ?? 'claude-sonnet-5'
@@ -257,6 +314,7 @@ export async function computeReportData(bakeryId: string, weekOf: Date): Promise
     costOfGoodsActual: cogs.actual.total,
     costOfGoodsProjected: cogs.projected.total,
     cogsIsActual,
+    cogsSource: chosenCogs.source,
     grossProfit,
     grossMarginPercent: grossMargin,
     operatingCosts: operatingLineItems,
@@ -318,10 +376,13 @@ export async function generateAIAnalysis(data: WeekReportData): Promise<string> 
   const p = data.pnl
   const prompt = `
 You are a trusted business advisor for Wazobia Bakery, a wholesale bread bakery in New Brunswick, Canada. They deliver to Fredericton, Saint John, and Moncton.
+Their products are Agege Bread, Sardine Bread, Coconut Bread, and Mini Loaves.
 
 WEEK: ${weekLabel}
-REVENUE: $${data.revenue.toFixed(2)}
-COST OF GOODS: $${p.costOfGoods.toFixed(2)}
+REVENUE: $${data.revenue.toFixed(2)} (${data.revenueVsLastWeek > 0 ? '+' : ''}${data.revenueVsLastWeek.toFixed(1)}% vs last week)
+COST OF GOODS: $${p.costOfGoods.toFixed(2)}${
+    p.cogsIsActual ? '' : ` (estimated from ${p.cogsSource ?? 'orders'} — no production run recorded)`
+  }
 GROSS PROFIT: $${p.grossProfit.toFixed(2)} (${p.grossMarginPercent.toFixed(1)}% margin)
 OPERATING COSTS: $${p.totalOperatingCosts.toFixed(2)}
 NET PROFIT: $${p.netProfit.toFixed(2)} (${p.netMarginPercent.toFixed(1)}% margin)
@@ -338,17 +399,32 @@ ${data.clientPerformance.map((c) => `${c.clientName}: $${c.revenue.toFixed(2)}, 
 PRODUCTS:
 ${data.productBreakdown.map((pb) => `${pb.productName}: ${pb.loaves} loaves, $${pb.revenue.toFixed(2)}`).join('\n')}
 
-Write a business advisory analysis of 3-4 paragraphs. Be specific, direct, and honest.
-Name clients and products by name. Identify the most important story in the data.
-Flag any early warning signals. Make one specific strategic recommendation.
-Do not use bullet points. Write in flowing paragraphs.
-End with: "${AI_DISCLAIMER}"
+Write a SHORT business advisory in this exact format:
+
+**This week**
+One sentence summary of the most important story — good or bad.
+
+**Actions**
+3-5 specific bullet points the owner should act on this week.
+Each starts with → and names specific clients or products.
+Be direct. No padding.
+
+**Watch**
+2-3 early warning signals worth monitoring.
+Each starts with →
+
+End with one line: "${AI_DISCLAIMER}"
+
+Total response must be under 200 words. No paragraphs. No preamble.
 `.trim()
 
   try {
     const response = await client.messages.create({
       model: ANTHROPIC_MODEL,
-      max_tokens: 1000,
+      // ~200 words of scannable bullets, not the previous 3–4 paragraphs.
+      // Left with headroom over the word cap so the closing disclaimer line is
+      // never truncated mid-sentence.
+      max_tokens: 600,
       messages: [{ role: 'user', content: prompt }],
     })
     const text = response.content

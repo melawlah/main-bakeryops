@@ -15,6 +15,7 @@ export type {
   CreateOrderDTO,
   UpdateOrderStatusDTO,
   DriverOrder,
+  CogsSource,
   UpdateDeliveredQuantityDTO,
   CreateClientDTO,
   UpdateClientDTO,

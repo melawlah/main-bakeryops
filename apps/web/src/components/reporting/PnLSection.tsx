@@ -5,6 +5,7 @@ import type {
   OperatingCostCategory,
   OperatingCostLineItem,
   WeeklyLabourCost,
+  CogsSource,
 } from '@bakeryops/shared'
 import { apiClient } from '../../lib/api'
 import { formatCurrency } from '../../utils/currency'
@@ -40,6 +41,7 @@ interface PnLSectionProps {
   revenue: number
   costOfGoods: number
   cogsIsActual: boolean
+  cogsSource?: CogsSource
   costOfGoodsLineItems: CostOfGoodsLineItem[]
   operatingCosts: OperatingCostLineItem[]
   setOperatingCosts: React.Dispatch<React.SetStateAction<OperatingCostLineItem[]>>
@@ -52,6 +54,7 @@ function PnLSection({
   revenue,
   costOfGoods,
   cogsIsActual,
+  cogsSource,
   costOfGoodsLineItems,
   operatingCosts,
   setOperatingCosts,
@@ -310,12 +313,18 @@ function PnLSection({
 
       {/* COST OF GOODS — actual (production ran) or projected (confirmed orders) */}
       <div className="border-t border-espresso/5 pt-3">
-        {subHeading(cogsIsActual ? 'COST OF GOODS — FROM PRODUCTION RUNS' : 'COST OF GOODS — PROJECTED FROM CONFIRMED ORDERS')}
+        {subHeading(
+          cogsIsActual
+            ? 'COST OF GOODS — FROM PRODUCTION RUNS'
+            : cogsSource === 'fulfilled'
+              ? 'COST OF GOODS — ESTIMATED FROM FULFILLED ORDERS'
+              : 'COST OF GOODS — ESTIMATED FROM CONFIRMED ORDERS',
+        )}
         {costOfGoodsLineItems.length === 0 ? (
           <p className="mt-1 text-sm text-espresso/40">
             {cogsIsActual
               ? 'No production completed this week.'
-              : 'No confirmed orders yet, or ingredients have no unit cost set.'}
+              : 'No orders this week, or ingredients have no unit cost set.'}
           </p>
         ) : (
           <div className="mt-1 flex flex-col gap-1">
@@ -340,7 +349,9 @@ function PnLSection({
         </div>
         {!cogsIsActual && (
           <p className="mt-1 text-xs italic text-espresso/40">
-            Estimate based on confirmed orders. Updates to actual after production.
+            {cogsSource === 'fulfilled'
+              ? 'Estimated from fulfilled orders this week. Add production runs for exact ingredient costs.'
+              : 'Estimated from confirmed orders. Updates when orders are fulfilled.'}
           </p>
         )}
         <div className="mt-1 flex items-center justify-between text-sm">

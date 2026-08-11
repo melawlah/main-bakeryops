@@ -346,6 +346,7 @@ function ReportingPage() {
                   revenue={revenue}
                   costOfGoods={costOfGoods}
                   cogsIsActual={data.pnl?.cogsIsActual ?? true}
+                  cogsSource={data.pnl?.cogsSource}
                   costOfGoodsLineItems={data.costOfGoodsLineItems ?? []}
                   operatingCosts={operatingCosts}
                   setOperatingCosts={setOperatingCosts}
