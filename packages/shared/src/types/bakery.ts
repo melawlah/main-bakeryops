@@ -180,6 +180,20 @@ export interface CreateOrderDTO {
   items: CreateOrderItemInput[]
 }
 
+// Body of PATCH /api/orders/:id — owner/admin editing of an unfulfilled order.
+//
+// Items are productId + quantity ONLY, exactly like CreateOrderDTO, and for the
+// same reason: the server resolves name and unitPrice from Product/ProductPrice.
+// Accepting `name`/`unitPrice` from the caller (as an edit endpoint might
+// naively do) would let a client set its own prices and rewrite an order's
+// history — the one thing this codebase has never allowed on the create path.
+// The client is deliberately NOT editable: moving an order between clients
+// would silently rewrite whose revenue it is.
+export interface UpdateOrderDTO {
+  notes?: string
+  items: CreateOrderItemInput[]
+}
+
 export interface UpdateOrderStatusDTO {
   status: OrderStatus
   // Required only for the owner-only FULFILLED → CONFIRMED reversal.

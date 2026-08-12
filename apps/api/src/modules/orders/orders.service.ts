@@ -4,6 +4,8 @@ import type {
   OrderStatus,
   PortalVariant,
   UpdateDeliveredQuantityDTO,
+  CreateOrderItemInput,
+  UpdateOrderDTO,
 } from '@bakeryops/shared'
 import { prisma } from '../../lib/prisma.js'
 import { getMostRecentMonday, getWeekEnd } from '../../lib/week.js'
@@ -205,27 +207,25 @@ async function getByClient(clientId: string, bakeryId: string, userRole?: string
   return orders.map((o) => sanitizeOrderForRole(o as unknown as OrderWithRelations, userRole))
 }
 
-async function create(data: CreateOrderDTO) {
-  if (data.clientId) {
-    const client = await prisma.client.findFirst({ where: { id: data.clientId, bakeryId: data.bakeryId } })
-    if (!client) {
-      throw new InvalidClientError(data.clientId)
-    }
-  }
-
-  // Resolve name + price from the product/variant server-side — never
-  // trust either from the client. Item names are denormalized onto the
-  // OrderItem at creation time so a later product rename doesn't rewrite
-  // history on past orders.
-  const items = await Promise.all(
-    data.items.map(async (item) => {
-      const product = await prisma.product.findFirst({ where: { id: item.productId, bakeryId: data.bakeryId } })
+// Resolve name + price from the product/variant server-side — never trust
+// either from the caller, on create OR on edit. Item names are denormalized
+// onto the OrderItem so a later product rename doesn't rewrite history on past
+// orders. Shared by create() and update() so an edit can never become a way to
+// set your own prices.
+async function resolveOrderItems(
+  bakeryId: string,
+  variant: PortalVariant,
+  items: CreateOrderItemInput[],
+) {
+  return Promise.all(
+    items.map(async (item) => {
+      const product = await prisma.product.findFirst({ where: { id: item.productId, bakeryId } })
       if (!product) {
         throw new InvalidProductError(`Product ${item.productId} does not belong to this bakery`)
       }
-      const price = await productsService.getPriceForVariant(item.productId, data.variant)
+      const price = await productsService.getPriceForVariant(item.productId, variant)
       if (!price) {
-        throw new InvalidProductError(`No ${data.variant} price set for product ${product.name}`)
+        throw new InvalidProductError(`No ${variant} price set for product ${product.name}`)
       }
       return {
         productId: item.productId,
@@ -237,11 +237,29 @@ async function create(data: CreateOrderDTO) {
       }
     }),
   )
+}
+
+async function create(data: CreateOrderDTO) {
+  if (data.clientId) {
+    const client = await prisma.client.findFirst({ where: { id: data.clientId, bakeryId: data.bakeryId } })
+    if (!client) {
+      throw new InvalidClientError(data.clientId)
+    }
+  }
+
+  const items = await resolveOrderItems(data.bakeryId, data.variant, data.items)
 
   const totalAmount = items.reduce((sum, item) => sum + item.totalPrice, 0)
   // All items are priced in the same catalog currency for this bakery —
   // take it from the resolved prices rather than hardcoding it.
   const currency = items[0]?.currency ?? 'CAD'
+
+  // A manually-entered order was typed in by an owner or admin who already knows
+  // what the customer wants — there is nothing for a human to review, so it goes
+  // straight to CONFIRMED. Orders arriving over WhatsApp/SMS/email are parsed or
+  // transcribed from someone else's words and stay PENDING for review, which is
+  // what the dashboard "needs review" queue and the Orders page tab are for.
+  const initialStatus: OrderStatus = data.channel === 'manual' ? 'CONFIRMED' : 'PENDING'
 
   return prisma.$transaction(async (tx) => {
     const order = await tx.order.create({
@@ -249,6 +267,7 @@ async function create(data: CreateOrderDTO) {
         bakeryId: data.bakeryId,
         variant: data.variant,
         channel: data.channel,
+        status: initialStatus,
         clientId: data.clientId,
         customerName: data.customerName,
         customerContact: data.customerContact,
@@ -340,6 +359,104 @@ async function updateStatus(
   }
 
   return updated
+}
+
+// Owner/admin edit of an order's items and notes, before it is fulfilled.
+//
+// The client is intentionally NOT editable: reassigning an order to a different
+// client would silently move revenue between accounts and invalidate the
+// per-client reporting. Prices are re-resolved server-side (see
+// resolveOrderItems), so an edit can't set its own pricing.
+async function update(id: string, bakeryId: string, data: UpdateOrderDTO) {
+  const existing = await prisma.order.findFirst({
+    where: { id, bakeryId, deletedAt: null },
+    include: { items: true },
+  })
+  if (!existing) {
+    throw new OrderNotFoundError(id)
+  }
+
+  const status = existing.status as OrderStatus
+  if (status !== 'PENDING' && status !== 'CONFIRMED') {
+    throw new OrderValidationError(`A ${status.toLowerCase()} order can no longer be edited`)
+  }
+  // An invoiced order has been billed at its current contents; editing it would
+  // put the order and the client's invoice permanently out of step. Same rule
+  // as deleteOrder.
+  if (existing.qbInvoiceId) {
+    throw new OrderValidationError(
+      'This order has a QuickBooks invoice and cannot be edited — void the invoice in QuickBooks first',
+    )
+  }
+  if (!Array.isArray(data.items) || data.items.length === 0) {
+    throw new OrderValidationError('An order must have at least one item')
+  }
+
+  const resolved = await resolveOrderItems(bakeryId, existing.variant as PortalVariant, data.items)
+  const totalAmount = resolved.reduce((sum, item) => sum + item.totalPrice, 0)
+
+  // Delivered quantities can already exist on a CONFIRMED order (they're
+  // recordable from CONFIRMED onwards), and the items are being replaced
+  // wholesale. Carry each product's recorded delivery across the edit, keyed by
+  // product, rather than letting it vanish — and recompute the order-level
+  // rollups from what survives. Leaving a stale `deliveredAmount` behind would
+  // be a real money bug: it is what QuickBooks invoices against and what the
+  // weekly COGS calculation now reads.
+  const previouslyDelivered = new Map(
+    existing.items
+      .filter((item) => item.deliveredQuantity !== null)
+      .map((item) => [
+        item.productId,
+        {
+          deliveredQuantity: item.deliveredQuantity as number,
+          deliveredAt: item.deliveredAt,
+          deliveredById: item.deliveredById,
+        },
+      ]),
+  )
+
+  const itemsToCreate = resolved.map(({ currency: _currency, ...item }) => {
+    const carried = previouslyDelivered.get(item.productId)
+    return {
+      ...item,
+      deliveredQuantity: carried?.deliveredQuantity ?? null,
+      deliveredTotal: carried ? carried.deliveredQuantity * item.unitPrice : null,
+      deliveredAt: carried?.deliveredAt ?? null,
+      deliveredById: carried?.deliveredById ?? null,
+    }
+  })
+
+  const anyDelivered = itemsToCreate.some((item) => item.deliveredQuantity !== null)
+  const deliveredAmount = anyDelivered
+    ? Math.round(
+        itemsToCreate.reduce(
+          (sum, item) => sum + (item.deliveredQuantity ?? item.quantity) * item.unitPrice,
+          0,
+        ) * 100,
+      ) / 100
+    : null
+  const hasDeliveryVariance = anyDelivered
+    ? itemsToCreate.some((item) => (item.deliveredQuantity ?? item.quantity) !== item.quantity)
+    : false
+
+  await prisma.$transaction([
+    prisma.orderItem.deleteMany({ where: { orderId: id } }),
+    prisma.orderItem.createMany({ data: itemsToCreate.map((item) => ({ ...item, orderId: id })) }),
+    prisma.order.update({
+      where: { id },
+      data: {
+        // `notes` is only touched when supplied, so an edit that doesn't
+        // mention notes can't silently erase them.
+        ...(data.notes !== undefined ? { notes: data.notes.trim() || null } : {}),
+        totalAmount: Math.round(totalAmount * 100) / 100,
+        currency: resolved[0]?.currency ?? existing.currency,
+        deliveredAmount,
+        hasDeliveryVariance,
+      },
+    }),
+  ])
+
+  return prisma.order.findUnique({ where: { id }, include: ORDER_INCLUDE })
 }
 
 // Record what was actually delivered. Open to every authenticated role — staff
@@ -464,6 +581,7 @@ export const ordersService = {
   getById,
   getByClient,
   create,
+  update,
   updateStatus,
   updateDeliveredQuantities,
   delete: deleteOrder,

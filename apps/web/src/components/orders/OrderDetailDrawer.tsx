@@ -12,6 +12,8 @@ interface OrderDetailDrawerProps {
   // Refresh the list behind the drawer without closing it — used after
   // delivered quantities are saved, since the user stays in the order.
   onOrderUpdated?: (message: string) => void
+  // Open the order in the edit drawer. Owner/admin only, unfulfilled orders.
+  onEditOrder?: (order: Order) => void
 }
 
 // One row of the delivered-quantity editor.
@@ -37,7 +39,7 @@ function formatDate(value?: Date): string {
   return new Date(value).toLocaleDateString('en-US', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
 }
 
-function OrderDetailDrawer({ order, onClose, onStatusChanged, onOrderUpdated }: OrderDetailDrawerProps) {
+function OrderDetailDrawer({ order, onClose, onStatusChanged, onOrderUpdated, onEditOrder }: OrderDetailDrawerProps) {
   // isAdmin gates money; isOwner gates reversal/delete.
   const { isAdmin, isOwner } = useAuth()
   const [displayedOrder, setDisplayedOrder] = useState<Order | null>(null)
@@ -461,6 +463,23 @@ function OrderDetailDrawer({ order, onClose, onStatusChanged, onOrderUpdated }: 
                 </button>
               </div>
             )}
+
+            {/* Edit — owner/admin, and only while the order can still change.
+                Hidden once invoiced, matching the service's own refusal. */}
+            {isAdmin &&
+              onEditOrder &&
+              (displayedOrder.status === 'PENDING' || displayedOrder.status === 'CONFIRMED') &&
+              !displayedOrder.qbInvoiceId && (
+                <div className="mt-6">
+                  <button
+                    type="button"
+                    onClick={() => onEditOrder(displayedOrder)}
+                    className="min-h-12 w-full rounded-xl border border-espresso/20 px-4 text-sm font-medium text-espresso transition-colors hover:bg-warm-dough"
+                  >
+                    Edit order
+                  </button>
+                </div>
+              )}
 
             {displayedOrder.status === 'CONFIRMED' && (
               <div className="mt-6">

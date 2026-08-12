@@ -1,11 +1,12 @@
 import { Router, type NextFunction, type Request, type Response } from 'express'
-import { requireOwner } from '../auth/auth.middleware.js'
+import { requireOwner, requireRole } from '../auth/auth.middleware.js'
 import type {
   CreateOrderDTO,
   OrderChannel,
   OrderStatus,
   PortalVariant,
   UpdateDeliveredQuantityDTO,
+  CreateOrderItemInput,
 } from '@bakeryops/shared'
 import {
   IllegalStatusTransitionError,
@@ -231,6 +232,50 @@ ordersRouter.patch('/:id/status', async (req: Request, res: Response, next: Next
     if (err instanceof IllegalStatusTransitionError) {
       return res.status(422).json({ error: err.message })
     }
+    next(err)
+  }
+})
+
+// PATCH /api/orders/:id — owner/admin edit of an unfulfilled order's items and
+// notes. Owner/admin only: this changes what a client is billed. Items are
+// productId + quantity; the service re-resolves name and price server-side, so
+// a caller can never set its own pricing here (same rule as order creation).
+ordersRouter.patch('/:id', requireRole('OWNER', 'ADMIN'), async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const body = (req.body ?? {}) as Record<string, unknown>
+    const errors: FieldError[] = []
+
+    if (body.notes !== undefined && typeof body.notes !== 'string') {
+      errors.push({ field: 'notes', message: 'Must be a string when provided' })
+    }
+    if (!Array.isArray(body.items) || body.items.length === 0) {
+      errors.push({ field: 'items', message: 'Must be a non-empty array of { productId, quantity }' })
+    }
+    if (errors.length > 0) return res.status(400).json({ errors })
+
+    const items: CreateOrderItemInput[] = []
+    for (const raw of body.items as unknown[]) {
+      const entry = (raw ?? {}) as Record<string, unknown>
+      if (typeof entry.productId !== 'string' || entry.productId.length === 0) {
+        return res.status(400).json({ errors: [{ field: 'items.productId', message: 'Required' }] })
+      }
+      if (typeof entry.quantity !== 'number' || !Number.isInteger(entry.quantity) || entry.quantity < 1) {
+        return res.status(400).json({
+          errors: [{ field: 'items.quantity', message: 'Must be a whole number of 1 or more' }],
+        })
+      }
+      items.push({ productId: entry.productId, quantity: entry.quantity })
+    }
+
+    const order = await ordersService.update(req.params.id, req.user!.bakeryId, {
+      notes: typeof body.notes === 'string' ? body.notes : undefined,
+      items,
+    })
+    res.json(order)
+  } catch (err) {
+    if (err instanceof OrderNotFoundError) return res.status(404).json({ error: err.message })
+    if (err instanceof OrderValidationError) return res.status(400).json({ error: err.message })
+    if (err instanceof InvalidProductError) return res.status(400).json({ error: err.message })
     next(err)
   }
 })

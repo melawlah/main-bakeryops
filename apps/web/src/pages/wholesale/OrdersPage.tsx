@@ -206,6 +206,8 @@ function OrdersPage() {
     localStorage.getItem(VIEW_PREF_KEY) === 'location' ? 'location' : 'list',
   )
   const [newOrderOpen, setNewOrderOpen] = useState(false)
+  // Non-null while editing an existing order — reuses NewOrderDrawer in edit mode.
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null)
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null)
   const [selectedMessage, setSelectedMessage] = useState<WhatsAppMessage | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
@@ -322,16 +324,32 @@ function OrdersPage() {
     setSearchParams(next, { replace: true })
   }
 
-  function handleOrderCreated() {
+  function handleOrderCreated(order?: Order) {
     setNewOrderOpen(false)
     loadData()
-    setToastMessage('Order created')
+    // A manually-entered order is auto-confirmed by the server, so say so rather
+    // than the vaguer "created" — but read it off the response instead of
+    // assuming, since an order for a WhatsApp client is created on that channel
+    // and still lands in PENDING.
+    setToastMessage(order?.status === 'CONFIRMED' ? 'Order confirmed' : 'Order created')
   }
 
   function handleStatusChanged(message: string) {
     setSelectedOrder(null)
     loadData()
     setToastMessage(message)
+  }
+
+  function handleEditOrder(order: Order) {
+    // Close the detail drawer first so the two don't stack.
+    setSelectedOrder(null)
+    setEditingOrder(order)
+  }
+
+  function handleOrderEdited() {
+    setEditingOrder(null)
+    loadData()
+    setToastMessage('Order updated')
   }
 
   // Refresh the list but leave the drawer open — used when delivered quantities
@@ -547,11 +565,23 @@ function OrdersPage() {
       </div>
 
       <NewOrderDrawer open={newOrderOpen} onClose={() => setNewOrderOpen(false)} onCreated={handleOrderCreated} />
+      {/* Same drawer in edit mode. Keyed by order id so switching between
+          orders remounts it with fresh state rather than reusing the last one's. */}
+      {editingOrder && (
+        <NewOrderDrawer
+          key={editingOrder.id}
+          open
+          order={editingOrder}
+          onClose={() => setEditingOrder(null)}
+          onCreated={handleOrderEdited}
+        />
+      )}
       <OrderDetailDrawer
         order={selectedOrder}
         onClose={() => setSelectedOrder(null)}
         onStatusChanged={handleStatusChanged}
         onOrderUpdated={handleOrderUpdated}
+        onEditOrder={handleEditOrder}
       />
       <MessageDetailDrawer
         message={selectedMessage}

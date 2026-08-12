@@ -8,6 +8,78 @@ every decision made, every `TODO:` left in the code, and what to tackle
 next. It's updated at the end of each work session rather than kept
 per-session, so treat it as the current source of truth, not a changelog.
 
+## 2026-08-12 session (part 30): owner/admin order editing; manually-entered orders auto-confirm
+
+### Edit an unfulfilled order (task 1)
+`PATCH /api/orders/:id` (owner/admin) replaces an order's items and notes, with
+`NewOrderDrawer` reused in edit mode (`order` prop → pre-filled, title "Edit
+order", button "Save changes", client locked).
+
+**The brief's `UpdateOrderDTO` was not used as written.** It accepted `name` and
+`unitPrice` per item, i.e. it let the caller set its own prices — the exact thing
+`CreateOrderDTO` has always refused (see its own comment: the create DTO
+deliberately isn't `Omit<OrderItem,…>` for this reason). An edit endpoint that
+accepts prices is a bigger hole than a create one, since it can rewrite an
+existing order's value. `UpdateOrderDTO.items` is therefore
+`CreateOrderItemInput[]` (productId + quantity), and a new shared
+`resolveOrderItems()` re-resolves name/price/currency from Product/ProductPrice
+for **both** create and update. Verified: a PATCH carrying
+`unitPrice: 0.01, name: "Free Bread"` stored $4.50 and "Agege Bread".
+
+**Delivered quantities survive an edit.** The brief's `deleteMany` +
+`createMany` would have wiped `deliveredQuantity`/`deliveredTotal`/`deliveredAt`/
+`deliveredById` while leaving a **stale `deliveredAmount`** on the order — and
+that field is what QuickBooks invoices against (part 24) and what the weekly COGS
+now reads (part 29), so it would have been a live money bug. Delivered quantities
+are carried across the edit keyed by product, and `deliveredAmount` /
+`hasDeliveryVariance` are recomputed from what survives (null when nothing was
+recorded). Delivered quantities are recordable from CONFIRMED onwards, so this is
+reachable, not theoretical.
+
+Guards (all verified): FULFILLED/CANCELLED **400**, invoiced order **400** (same
+rule as delete), empty items **400**, quantity < 1 **400**, unknown product
+**400**, STAFF **403**. The client is not editable — moving an order between
+clients would silently rewrite whose revenue it is. `PATCH /:id` does not shadow
+`/:id/status` or `/:id/delivered` (Express `:id` matches one segment; re-checked
+live).
+
+### Manually-entered orders auto-confirm (task 2)
+`create()` now sets `CONFIRMED` when `channel === 'manual'`, else `PENDING`.
+
+**This needed a second change the brief didn't mention, or it would have done
+nothing.** `NewOrderDrawer` derived the order's channel from the *client*
+(`selectedClient.channel`), and **not one seeded client is on the 'manual'
+channel** — all 8 are whatsapp/sms. So a typed-in order was recorded as a
+whatsapp order and auto-confirm would essentially never have fired. `channel`
+records how an order *arrived*, and an order typed into that form arrived
+manually, so the drawer now always sends `'manual'`; the client's own channel is
+shown as informational copy ("Usually orders via whatsapp"). Genuinely parsed
+inbound orders are created by `whatsapp.service` with `channel: 'whatsapp'` and
+still land in PENDING — that path is untouched.
+**Consequence**: an order created from the WhatsApp review drawer is now manual +
+CONFIRMED. That seems right (a human read the message and chose to create it),
+and provenance is still recorded by the message's `parsedOrderId` link.
+
+The success toast reads the returned status rather than assuming, so it says
+"Order confirmed" for the manual path without lying if an order ever lands
+PENDING.
+
+### Verified
+- All three workspaces `tsc --noEmit` clean; both apps build; the part-26
+  timezone regression still passes under `TZ=UTC` and `TZ=America/Moncton`.
+- **Auto-confirm**: manual channel → **CONFIRMED**; whatsapp channel →
+  **PENDING**; a manual order for a *whatsapp client* → **CONFIRMED** with
+  `channel: manual`.
+- **Edit**: 10 → 20 units plus a second product recomputed the total to $102
+  (90 + 12) with per-item totals agreeing; notes updated; price tampering
+  ignored; after recording 15 delivered of 20 then editing the order to 25, the
+  delivered 15 was preserved, `deliveredTotal` 67.5, `deliveredAmount` 67.5,
+  variance `true`, `totalAmount` 112.5.
+- Local dev DB reseeded pristine; Redis queue keys cleared.
+- **Not verified in a browser** — the Chrome extension is still disconnected, so
+  the Edit button, the locked client selector and the edit-mode drawer are
+  typecheck/build-clean with curl-proven APIs, but were not eyeballed.
+
 ## 2026-08-11 session (part 29): COGS falls back to fulfilled orders; short AI advisory; Costs tab verified
 
 ### COGS from fulfilled orders (task 1)
@@ -3037,6 +3109,18 @@ but is no longer imported by `App.tsx`.)
   Reads the production date's calendar day with **UTC getters**, which is correct
   for zones at or west of UTC but **wrong east of it** (local midnight there is
   the previous UTC day) — revisit if a bakery outside the Americas is added.
+- `src/modules/orders/orders.service.ts` (part 30) — `resolveOrderItems()` is the
+  single place item name/price/currency are resolved; **create AND update both go
+  through it**, so neither can accept caller-supplied pricing. `update()` carries
+  delivered quantities across an item replacement keyed by product and recomputes
+  `deliveredAmount`/`hasDeliveryVariance` — never leave a stale `deliveredAmount`,
+  it feeds QuickBooks invoicing and weekly COGS. Editing is blocked on
+  FULFILLED/CANCELLED and on invoiced orders; the client is not editable.
+  `create()` auto-confirms `channel === 'manual'` only.
+- `src/components/orders/NewOrderDrawer.tsx` (part 30) — doubles as the edit
+  drawer via the optional `order` prop. It now always sends `channel: 'manual'`
+  (an order typed here arrived manually); do not go back to copying the client's
+  channel, or auto-confirm silently stops firing since no client uses 'manual'.
 - `src/modules/orders/orders.service.ts` (part 26) — `sanitizeOrderForDriver` is
   an allow-list; `sanitizeOrderForRole` is the single entry point for all three
   read paths. The driver's today-only filter keys off `createdAt` as a stand-in

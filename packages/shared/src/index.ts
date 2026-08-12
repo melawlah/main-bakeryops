@@ -13,6 +13,7 @@ export type {
   Order,
   CreateOrderItemInput,
   CreateOrderDTO,
+  UpdateOrderDTO,
   UpdateOrderStatusDTO,
   DriverOrder,
   CogsSource,

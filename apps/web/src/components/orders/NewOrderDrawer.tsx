@@ -19,6 +19,9 @@ interface NewOrderDrawerProps {
   // Optional pre-fill (e.g. opened from a WhatsApp message needing review).
   prefillClientId?: string
   prefillMessageBody?: string
+  // When provided the drawer is in EDIT mode: fields are pre-filled from this
+  // order and submitting PATCHes it instead of creating a new one.
+  order?: Order
 }
 
 function emptyItemRow(): ItemRow {
@@ -34,7 +37,15 @@ function wholesalePrice(product: Product | undefined): { unitPrice: number; curr
   return { unitPrice: price?.unitPrice ?? 0, currency: price?.currency ?? getDefaultCurrency('wholesale') }
 }
 
-function NewOrderDrawer({ open, onClose, onCreated, prefillClientId, prefillMessageBody }: NewOrderDrawerProps) {
+function NewOrderDrawer({
+  open,
+  onClose,
+  onCreated,
+  prefillClientId,
+  prefillMessageBody,
+  order,
+}: NewOrderDrawerProps) {
+  const isEdit = order !== undefined
   const [clients, setClients] = useState<Client[] | null>(null)
   const [products, setProducts] = useState<Product[] | null>(null)
 
@@ -53,21 +64,44 @@ function NewOrderDrawer({ open, onClose, onCreated, prefillClientId, prefillMess
     // Reset to a clean form every time the drawer opens, not just on
     // first mount — otherwise a second order in the same session would
     // start pre-filled with the last one's data.
-    setSelectedClientId(prefillClientId ?? '')
-    setCustomerName('')
-    setItems([emptyItemRow()])
-    setNotes('')
-    setMessageBody(prefillMessageBody ?? '')
+    if (order) {
+      // Edit mode — mirror the order exactly. The client is shown but locked
+      // (see the selector below), so it is seeded from the order and never
+      // changed by the form.
+      setSelectedClientId(order.clientId ?? WALK_IN_VALUE)
+      setCustomerName(order.customerName ?? '')
+      setItems(
+        order.items.length > 0
+          ? order.items.map((item) => ({ productId: item.productId, quantity: item.quantity }))
+          : [emptyItemRow()],
+      )
+      setNotes(order.notes ?? '')
+      setMessageBody(order.messageBody ?? '')
+    } else {
+      setSelectedClientId(prefillClientId ?? '')
+      setCustomerName('')
+      setItems([emptyItemRow()])
+      setNotes('')
+      setMessageBody(prefillMessageBody ?? '')
+    }
     setErrors({})
     setSubmitError(null)
 
     apiClient.get<Client[]>('/api/clients').then(setClients).catch(() => setClients([]))
     apiClient.get<Product[]>('/api/products').then(setProducts).catch(() => setProducts([]))
-  }, [open, prefillClientId, prefillMessageBody])
+  }, [open, prefillClientId, prefillMessageBody, order])
 
   const isWalkIn = selectedClientId === WALK_IN_VALUE || selectedClientId === ''
   const selectedClient = clients?.find((c) => c.id === selectedClientId)
-  const channel: OrderChannel = selectedClient ? selectedClient.channel : 'manual'
+  // `channel` records how the order ARRIVED, and an order typed into this form
+  // arrived manually — whatever channel that client usually messages on. It used
+  // to be copied from the client, which mislabelled every typed order as
+  // whatsapp/sms and (now that manual orders auto-confirm) would have left them
+  // sitting in the review queue: not one seeded client is on the 'manual'
+  // channel, so auto-confirm would effectively never have fired.
+  // Orders genuinely parsed from an inbound message are created by
+  // whatsapp.service with channel 'whatsapp', and still land in PENDING.
+  const channel: OrderChannel = 'manual'
 
   const orderCurrency = getDefaultCurrency('wholesale')
   const orderTotal = items.reduce((sum, item) => {
@@ -143,8 +177,19 @@ function NewOrderDrawer({ open, onClose, onCreated, prefillClientId, prefillMess
 
     setIsSubmitting(true)
     try {
-      const order = await apiClient.post<Order>('/api/orders', dto)
-      onCreated(order)
+      if (isEdit) {
+        // Only items + notes are editable. Client, channel and variant are
+        // deliberately not sent: the server ignores them anyway, and moving an
+        // order between clients would rewrite whose revenue it is.
+        const updated = await apiClient.patch<Order>(`/api/orders/${order.id}`, {
+          notes: dto.notes ?? '',
+          items: dto.items,
+        })
+        onCreated(updated)
+      } else {
+        const created = await apiClient.post<Order>('/api/orders', dto)
+        onCreated(created)
+      }
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Something went wrong. Try again.')
     } finally {
@@ -166,7 +211,7 @@ function NewOrderDrawer({ open, onClose, onCreated, prefillClientId, prefillMess
         }`}
       >
         <div className="flex items-center justify-between">
-          <h2 className="font-display text-xl text-espresso">New order</h2>
+          <h2 className="font-display text-xl text-espresso">{isEdit ? 'Edit order' : 'New order'}</h2>
           <button
             type="button"
             onClick={onClose}
@@ -186,7 +231,11 @@ function NewOrderDrawer({ open, onClose, onCreated, prefillClientId, prefillMess
               id="client"
               value={selectedClientId}
               onChange={(e) => setSelectedClientId(e.target.value)}
-              className="mt-1.5 min-h-12 w-full rounded-xl border border-espresso/15 bg-flour-white px-4 text-espresso outline-none focus:border-brick-oven/50"
+              // Locked while editing: reassigning an existing order to another
+              // client would move revenue between accounts and rewrite the
+              // per-client reporting. The server ignores it on PATCH too.
+              disabled={isEdit}
+              className="mt-1.5 min-h-12 w-full rounded-xl border border-espresso/15 bg-flour-white px-4 text-espresso outline-none focus:border-brick-oven/50 disabled:cursor-not-allowed disabled:bg-warm-dough disabled:text-espresso/60"
             >
               <option value="">Select a client</option>
               <option value={WALK_IN_VALUE}>Walk-in / individual</option>
@@ -197,10 +246,15 @@ function NewOrderDrawer({ open, onClose, onCreated, prefillClientId, prefillMess
               ))}
             </select>
             {errors.client && <p className="mt-1 text-xs text-brick-oven">{errors.client}</p>}
+            {isEdit && (
+              <p className="mt-1 text-xs text-espresso/40">
+                The client can't be changed on an existing order — cancel it and create a new one instead.
+              </p>
+            )}
 
             {selectedClient && (
               <span className="mt-2 inline-block rounded-full bg-warm-dough px-2 py-1 text-xs text-espresso/60">
-                Channel: {selectedClient.channel}
+                Usually orders via {selectedClient.channel}
               </span>
             )}
           </div>
@@ -341,7 +395,7 @@ function NewOrderDrawer({ open, onClose, onCreated, prefillClientId, prefillMess
             disabled={isSubmitting}
             className="min-h-12 w-full rounded-lg bg-brick-oven text-white disabled:opacity-60"
           >
-            {isSubmitting ? 'Creating...' : 'Create order'}
+            {isSubmitting ? (isEdit ? 'Saving...' : 'Creating...') : isEdit ? 'Save changes' : 'Create order'}
           </button>
         </form>
       </div>
